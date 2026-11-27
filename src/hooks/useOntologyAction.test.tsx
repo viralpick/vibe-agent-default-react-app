@@ -282,8 +282,8 @@ describe("useOntologyAction", () => {
     expect(hook.result.current.error?.message).toBe("403");
   });
 
-  it("잇기 전 액션 샘플 응답(SUCCEEDED)은 success 다", async () => {
-    post.mockResolvedValue({ data: { data: { status: "SUCCEEDED", unbound: true } } });
+  it("잇기 전 액션 샘플 응답(SUCCESS)은 GET 없이 success 다", async () => {
+    post.mockResolvedValue({ data: { data: { status: "SUCCESS", unbound: true } } });
     const hook = mount();
 
     await act(() => hook.result.current.execute());

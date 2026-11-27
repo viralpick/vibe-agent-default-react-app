@@ -8,7 +8,7 @@ describe("useOntologyAction — 실제 api client", () => {
 
     const run = await act(() => hook.result.current.execute({ order: 1 }));
 
-    expect(run).toMatchObject({ status: "SUCCEEDED", unbound: true });
+    expect(run).toMatchObject({ status: "SUCCESS", unbound: true });
     expect(hook.result.current.status).toBe("success");
   });
 });

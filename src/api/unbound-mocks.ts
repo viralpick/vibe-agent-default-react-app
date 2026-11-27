@@ -95,7 +95,7 @@ export function unboundAdapter(source: MockShapes = shapes as MockShapes): Axios
     const columns = source.functions?.[placeholder]?.columns ?? [];
     if (!isAction) markSampleServed();
     const data = isAction
-      ? { status: "SUCCEEDED", unbound: true, message: "아직 이 환경의 액션에 잇지 않아 실행하지 않았어요." }
+      ? { status: "SUCCESS", unbound: true, message: "아직 이 환경의 액션에 잇지 않아 실행하지 않았어요." }
       : { result: columns.length ? sampleRows(columns) : [], unbound: true };
     return {
       data: { meta: { code: "Success", message: "unbound sample" }, data },
