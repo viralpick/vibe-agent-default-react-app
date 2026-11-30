@@ -304,23 +304,21 @@ interface PolledList<T> {
  * 목록을 GET 으로 받고 주기적으로 다시 읽는다. 같은 조회(key)를 다시 읽는 동안에는 이전 상태를 그대로 두고, 실패해도 받은 목록은 남긴다.
  * key 가 바뀐 첫 렌더에는 이전 조회의 상태를 내지 않는다
  */
-function usePolledList<T>(
+function usePolledList(
   path: string,
   params: Record<string, unknown>,
   key: string,
   tenantId: string,
   enabled: boolean,
   refreshIntervalMs: number,
-  read: (body: unknown) => T,
-): PolledList<T> {
+): PolledList<unknown> {
   const apiClient = useApiClient();
-  const [state, setState] = useState<State<T> & { key: string | null }>({ ...IDLE, key: null });
+  // 응답 본문(response.data.data)을 그대로 든다 — 모양으로 바꾸는 일은 부른 hook 이 useMemo 로 한다
+  const [state, setState] = useState<State<unknown> & { key: string | null }>({ ...IDLE, key: null });
   const [nonce, setNonce] = useState(0);
   // 다시 읽기 차례가 와도 앞 요청이 아직 오지 않았으면 건너뛴다 — 끊고 다시 보내면 응답이 간격보다 느린 환경에서 목록을 영영 받지 못한다
   const inFlight = useRef(false);
   const paramsKey = JSON.stringify(params);
-  const readRef = useRef(read);
-  readRef.current = read;
 
   useEffect(() => {
     if (!enabled) {
@@ -339,7 +337,7 @@ function usePolledList<T>(
       })
       .then((response) => {
         if (signal.aborted) return;
-        setState({ status: "success", data: readRef.current(response?.data?.data), error: null, key });
+        setState({ status: "success", data: response?.data?.data ?? null, error: null, key });
       })
       .catch((cause: unknown) => {
         if (signal.aborted) return;
@@ -393,15 +391,16 @@ export function useSimulationSavedStates(
   // 목록이 어느 조회의 것인지 함께 든다 — Rule Set · Scenario 가 바뀐 첫 렌더에 이전 조회의 저장본을 selected 로 내지 않는다
   const key = `${tenantId}|${ruleSetId}|${scenarioId ?? "*"}`;
   const params = scenarioId ? { ruleSetId, scenarioId, size } : { ruleSetId, size };
-  const list = usePolledList("/simulation/saved-states", params, key, tenantId, queryEnabled, refreshIntervalMs, (body) =>
-    (((body as { savedStates?: CatalogItem[] } | undefined)?.savedStates) ?? []).map(toSummary),
-  );
+  const list = usePolledList("/simulation/saved-states", params, key, tenantId, queryEnabled, refreshIntervalMs);
   // 고른 것도 어느 조회에서 고른 것인지 함께 든다. 조회가 바뀌면 고른 것을 버린다 — Scenario 를 바꿨다 돌아와도 그 Scenario 의 최신을 따라간다
   const [chosen, setChosen] = useState<{ key: string; id: string } | null>(null);
   if (chosen !== null && chosen.key !== key) setChosen(null);
   const select = useCallback((savedStateId: string | null) => setChosen(savedStateId === null ? null : { key, id: savedStateId }), [key]);
 
-  const savedStates = useMemo(() => list.data ?? [], [list.data]);
+  const savedStates = useMemo(
+    () => (((list.data as { savedStates?: CatalogItem[] } | null)?.savedStates) ?? []).map(toSummary),
+    [list.data],
+  );
   // 고른 저장본이 목록에서 빠지면(지워졌거나 최근 size 개 밖으로 밀려남) 가장 최근 저장본으로 돌아간다
   const chosenItem = chosen?.key === key ? savedStates.find((item) => item.id === chosen.id) : undefined;
   const selected = chosenItem ?? savedStates[0] ?? null;
@@ -469,30 +468,23 @@ export function useSimulationScenarios(
   { tenantId, refreshIntervalMs = DEFAULT_REFRESH_MS, enabled = true }: UseSimulationScenariosOptions,
 ): SimulationScenarioList {
   const ruleSetId = ruleSet?.id;
-  const list = usePolledList(
-    "/simulation/saved-states/scenarios",
-    { ruleSetId },
-    `${tenantId}|${ruleSetId}`,
-    tenantId,
-    enabled,
-    refreshIntervalMs,
-    (body) => {
-      const page = body as { scenarios?: ScenarioItem[]; truncated?: boolean } | undefined;
-      return {
-        scenarios: (page?.scenarios ?? []).map((item) => ({
-          id: item.scenarioId,
-          name: item.scenarioName,
-          status: item.scenarioStatus,
-          savedStateCount: item.savedStateCount,
-          latestSavedAt: item.latestSavedAt,
-        })),
-        truncated: page?.truncated ?? false,
-      };
-    },
-  );
+  const list = usePolledList("/simulation/saved-states/scenarios", { ruleSetId }, `${tenantId}|${ruleSetId}`, tenantId, enabled, refreshIntervalMs);
+  const page = useMemo(() => {
+    const body = list.data as { scenarios?: ScenarioItem[]; truncated?: boolean } | null;
+    return {
+      scenarios: (body?.scenarios ?? EMPTY_ITEMS).map((item) => ({
+        id: item.scenarioId,
+        name: item.scenarioName,
+        status: item.scenarioStatus,
+        savedStateCount: item.savedStateCount,
+        latestSavedAt: item.latestSavedAt,
+      })),
+      truncated: body?.truncated ?? false,
+    };
+  }, [list.data]);
   return {
-    scenarios: list.data?.scenarios ?? EMPTY_SCENARIOS,
-    truncated: list.data?.truncated ?? false,
+    scenarios: page.scenarios,
+    truncated: page.truncated,
     status: list.status,
     isLoading: list.status === "running",
     isForbidden: list.status === "forbidden",
@@ -501,7 +493,7 @@ export function useSimulationScenarios(
   };
 }
 
-const EMPTY_SCENARIOS: SimulationScenarioSummary[] = [];
+const EMPTY_ITEMS: ScenarioItem[] = [];
 
 function toSummary(item: CatalogItem): SimulationSavedStateSummary {
   return {
