@@ -15,8 +15,17 @@ export const MOCK_DIR = ".cos/mocks";
 export const LOCAL_MOCK_NOTICE_ID = "aos-local-mock-notice";
 const NOTICE_TEXT = "로컬 더미 데이터예요. 서버를 부르지 않아 실제 값과 다르고, 액션은 실행되지 않아요.";
 
+// 게시 빌드에서 더미 코드가 번들에 남지 않게, 부르는 쪽(훅)은 `LOCAL_MOCK_BUILD && isLocalMockMode()` 로 막는다.
+// `import.meta.env.DEV` 는 빌드할 때 false 로 바뀌므로 그 분기와 이 파일 전체가 번들에서 빠진다.
+// isLocalMockMode 의 env 를 `import.meta.env` 객체째 기본값으로 받으면 Vite 가 환경변수 전체를 객체로 박아 넣고,
+// 조건을 상수로 접지 못해 더미 코드가 게시 번들에 남는다 — 그래서 값을 하나씩 읽는다.
+export const LOCAL_MOCK_BUILD = import.meta.env.DEV;
+
 export function isLocalMockMode(
-  env: { DEV?: boolean; VITE_AOS_PREVIEW?: string } = import.meta.env,
+  env: { DEV?: boolean; VITE_AOS_PREVIEW?: string } = {
+    DEV: import.meta.env.DEV,
+    VITE_AOS_PREVIEW: import.meta.env.VITE_AOS_PREVIEW,
+  },
 ): boolean {
   return !!env.DEV && env.VITE_AOS_PREVIEW === "mock";
 }

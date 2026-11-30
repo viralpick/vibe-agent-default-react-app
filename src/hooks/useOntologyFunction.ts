@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useApiClient } from "@/api/api.client";
-import { isLocalMockMode, mockFunctionRows } from "./localMock";
+import { LOCAL_MOCK_BUILD, isLocalMockMode, mockFunctionRows } from "./localMock";
 
 // OntologyFunction 조회 hook (AOS-4888).
 //
@@ -95,7 +95,7 @@ function revalidate(
   const seq = ++entry.seq;
   publish(entry, { inFlight: true });
   // 로컬 더미 모드면 서버로 보내지 않고 더미 파일로 답한다 (localMock.ts)
-  const request = isLocalMockMode()
+  const request = LOCAL_MOCK_BUILD && isLocalMockMode()
     ? mockFunctionRows(fnId).then((rows) => ({ data: { data: { result: rows } } }))
     : apiClient.post(
         `/ontology-functions/${fnId}/run`,
