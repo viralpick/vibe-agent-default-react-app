@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApiClient } from "@/api/api.client";
-import { LOCAL_MOCK_BUILD, isLocalMockMode, mockActionRun } from "./localMock";
+import { isLocalMockMode, mockActionRun } from "./localMock";
 
 // OntologyAction 실행 hook (AOS-7001).
 //
@@ -167,7 +167,7 @@ export function useOntologyAction(
       update({ status: "running", data: null, error: null });
 
       // 로컬 더미 모드면 실행하지 않고 성공으로 답한다 (localMock.ts)
-      if (LOCAL_MOCK_BUILD && isLocalMockMode()) {
+      if (isLocalMockMode()) {
         const mocked: OntologyActionRun = mockActionRun(action.id);
         update(settledState(mocked));
         return mocked;
