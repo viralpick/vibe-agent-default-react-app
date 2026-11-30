@@ -15,10 +15,11 @@ export const MOCK_DIR = ".cos/mocks";
 export const LOCAL_MOCK_NOTICE_ID = "aos-local-mock-notice";
 const NOTICE_TEXT = "로컬 더미 데이터예요. 서버를 부르지 않아 실제 값과 다르고, 액션은 실행되지 않아요.";
 
-export function isLocalMockMode(
-  env: { DEV?: boolean; VITE_AOS_PREVIEW?: string } = import.meta.env,
-): boolean {
-  return !!env.DEV && env.VITE_AOS_PREVIEW === "mock";
+// 환경변수는 `import.meta.env.X` 로 하나씩 읽는다. 게시 빌드에서 Vite 가 이 값을 상수로 바꿔 이 함수가 항상 false 가 되고,
+// 더미 분기와 이 파일이 번들에서 빠진다. `import.meta.env` 를 객체째 넘기거나 기본 인자로 받으면 상수로 접지 못해
+// 더미 코드와 환경변수 객체 전체가 게시 번들에 남는다.
+export function isLocalMockMode(): boolean {
+  return import.meta.env.DEV && import.meta.env.VITE_AOS_PREVIEW === "mock";
 }
 
 export type LoadMockFile = (functionId: string) => Promise<unknown | null>;

@@ -13,12 +13,24 @@ afterEach(() => {
 });
 
 describe("isLocalMockMode", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("dev 서버에서 VITE_AOS_PREVIEW=mock 일 때만 켜진다", () => {
-    expect(isLocalMockMode({ DEV: true, VITE_AOS_PREVIEW: "mock" })).toBe(true);
-    // 샌드박스 웹 프리뷰도 DEV 다 — 환경변수 없이는 켜지지 않는다
-    expect(isLocalMockMode({ DEV: true })).toBe(false);
-    // 게시 빌드
-    expect(isLocalMockMode({ DEV: false, VITE_AOS_PREVIEW: "mock" })).toBe(false);
+    vi.stubEnv("DEV", true);
+    vi.stubEnv("VITE_AOS_PREVIEW", "mock");
+    expect(isLocalMockMode()).toBe(true);
+  });
+
+  it("샌드박스 웹 프리뷰도 DEV 다 — 환경변수 없이는 켜지지 않는다", () => {
+    vi.stubEnv("DEV", true);
+    vi.stubEnv("VITE_AOS_PREVIEW", "");
+    expect(isLocalMockMode()).toBe(false);
+  });
+
+  it("게시 빌드에서는 켜지지 않는다", () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_AOS_PREVIEW", "mock");
+    expect(isLocalMockMode()).toBe(false);
   });
 });
 
