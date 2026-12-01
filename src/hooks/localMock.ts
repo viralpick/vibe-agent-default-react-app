@@ -69,7 +69,7 @@ export function mockActionRun(actionId: string): {
 } {
   showLocalMockNotice();
   return {
-    status: "SUCCEEDED",
+    status: "SUCCESS",
     actionId,
     mock: true,
     message: "로컬 더미 모드라 액션을 실행하지 않았어요.",

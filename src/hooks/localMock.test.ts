@@ -70,6 +70,6 @@ describe("mockFunctionRows", () => {
 
 describe("mockActionRun", () => {
   it("실행하지 않은 성공을 돌려준다", () => {
-    expect(mockActionRun("act-1")).toMatchObject({ status: "SUCCEEDED", actionId: "act-1", mock: true });
+    expect(mockActionRun("act-1")).toMatchObject({ status: "SUCCESS", actionId: "act-1", mock: true });
   });
 });

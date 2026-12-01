@@ -409,7 +409,7 @@ describe("useOntologyAction 로컬 더미 모드", () => {
 
     expect(post).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
-    expect(run).toMatchObject({ status: "SUCCEEDED", mock: true });
+    expect(run).toMatchObject({ status: "SUCCESS", mock: true });
     expect(hook.result.current.status).toBe("success");
   });
 });
