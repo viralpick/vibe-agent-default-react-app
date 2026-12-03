@@ -47,9 +47,11 @@ export const apiClient = axios.create({
   // 기본 30초에서 "timeout of 30000ms exceeded" 로 끊기던 문제를 해결.
   // 실측상 20~40초 소요되므로 여유를 둔 2분으로 상향. 개별 호출에서 override 가능.
   timeout: 120000,
-  headers: {
-    "Content-Type": "application/json",
-  },
+  // Content-Type 을 여기서 고정하지 않는다 — axios 가 object body 엔 자동으로
+  // application/json 을, FormData 엔 자동으로 boundary 가 붙은 multipart/form-data 를
+  // 붙인다. 여기서 application/json 을 기본값으로 박아 두면 FormData 요청에도 그 값이
+  // 남아, axios 가 FormData 를 멀티파트로 보내지 않고 `{"file":{}}` 같은 JSON 으로
+  // 바꿔 보내 파일 업로드(`/files/v2` 등)가 415 로 실패한다.
 });
 
 type GetTokenFn = () => Promise<string>;
