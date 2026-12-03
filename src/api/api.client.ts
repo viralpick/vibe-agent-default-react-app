@@ -47,9 +47,6 @@ export const apiClient = axios.create({
   // 기본 30초에서 "timeout of 30000ms exceeded" 로 끊기던 문제를 해결.
   // 실측상 20~40초 소요되므로 여유를 둔 2분으로 상향. 개별 호출에서 override 가능.
   timeout: 120000,
-  headers: {
-    "Content-Type": "application/json",
-  },
 });
 
 type GetTokenFn = () => Promise<string>;
