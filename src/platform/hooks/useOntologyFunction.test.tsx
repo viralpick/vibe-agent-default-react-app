@@ -4,7 +4,7 @@ import { clearOntologyFunctionCache, useOntologyFunction } from "./useOntologyFu
 import { resetLocalMockState } from "./localMock";
 
 const post = vi.fn();
-vi.mock("@/api/api.client", () => ({ useApiClient: () => ({ post }) }));
+vi.mock("@/platform/api/api.client", () => ({ useApiClient: () => ({ post }) }));
 
 const SALES = { id: "fn-sales" };
 

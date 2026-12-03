@@ -1,4 +1,4 @@
-import { setStaticToken } from "@/api/api.client";
+import { setStaticToken } from "@/platform/api/api.client";
 import { useEffect } from "react";
 
 /**

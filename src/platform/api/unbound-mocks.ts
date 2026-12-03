@@ -1,5 +1,5 @@
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "axios";
-import shapes from "./unbound-mocks.json";
+import shapes from "@/api/unbound-mocks.json";
 
 // 다른 환경에서 가져온 앱의 잇기 전 호출 (agent-app tool/app_builder/unbound_mocks.py).
 //

@@ -9,15 +9,15 @@ import { MemoryRouter } from "react-router-dom";
 import "./theme.css";
 import "./index.css";
 import App from "./App.tsx";
-import { usePostMessageFileContent } from "./hooks/usePostMessageFileContent.ts";
-import { usePostMessageAuth } from "./hooks/usePostMessageAuth.ts";
-import { useUrlToken } from "./hooks/useUrlToken.ts";
-import { useEnableEditMode } from "./hooks/useEnableEditMode.ts";
-import { usePreviewErrorReporter } from "./hooks/usePreviewErrorReporter.ts";
-import { usePreviewConsoleMirror } from "./hooks/usePreviewConsoleMirror.ts";
-import { useUnboundSampleNotice } from "./hooks/useUnboundSampleNotice.ts";
-import { initialPathFromUrl, useHostRoute } from "./hooks/useHostRoute.ts";
-import { useReportUserActivity } from "./hooks/useReportUserActivity.ts";
+import { usePostMessageFileContent } from "./platform/hooks/usePostMessageFileContent.ts";
+import { usePostMessageAuth } from "./platform/hooks/usePostMessageAuth.ts";
+import { useUrlToken } from "./platform/hooks/useUrlToken.ts";
+import { useEnableEditMode } from "./platform/hooks/useEnableEditMode.ts";
+import { usePreviewErrorReporter } from "./platform/hooks/usePreviewErrorReporter.ts";
+import { usePreviewConsoleMirror } from "./platform/hooks/usePreviewConsoleMirror.ts";
+import { useUnboundSampleNotice } from "./platform/hooks/useUnboundSampleNotice.ts";
+import { initialPathFromUrl, useHostRoute } from "./platform/hooks/useHostRoute.ts";
+import { useReportUserActivity } from "./platform/hooks/useReportUserActivity.ts";
 
 function AppWithHooks() {
   useEnableEditMode();

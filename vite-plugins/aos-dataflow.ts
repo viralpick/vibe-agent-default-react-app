@@ -47,14 +47,14 @@ import { AosProject } from "./aos-project";
 
 export const HOOK_NAME = "useOntologyFunction";
 /** 템플릿이 제공하는 hook 모듈 — `/ontology-functions/{id}/run` 을 직접 부를 수 있는 유일한 자리 */
-export const HOOK_FILE = "src/hooks/useOntologyFunction.ts";
+export const HOOK_FILE = "src/platform/hooks/useOntologyFunction.ts";
 const FUNCTIONS_NAME = "FUNCTIONS";
 // hook 결과에서 함수 데이터를 운반하지 않는 필드
 const CLEAN_RESULT_FIELDS = new Set(["isLoading", "error", "refetch"]);
 
 export const ACTION_HOOK_NAME = "useOntologyAction";
 /** 템플릿이 제공하는 액션 hook 모듈 — `/ontology-actions/` 를 직접 부를 수 있는 유일한 자리 */
-export const ACTION_HOOK_FILE = "src/hooks/useOntologyAction.ts";
+export const ACTION_HOOK_FILE = "src/platform/hooks/useOntologyAction.ts";
 export const ACTIONS_NAME = "ACTIONS";
 // 액션 hook 결과에서 액션을 운반하지 않는 필드 — 실행 중 표시를 넘겨받은 컴포넌트가 액션을 쓰는 것으로 오염되지 않게
 const CLEAN_ACTION_RESULT_FIELDS = new Set(["status", "isRunning", "data", "error"]);
@@ -63,7 +63,22 @@ const SPREAD_ACTION_RESULT_FIELDS = new Set(["execute"]);
 
 export const SIMULATION_HOOK_NAMES = ["useSimulationOverlay", "useSimulationAggregate"];
 /** 템플릿이 제공하는 시뮬레이션 hook 모듈 — overlay API 를 직접 부를 수 있는 유일한 자리 */
-export const SIMULATION_HOOK_FILE = "src/hooks/useSimulationResult.ts";
+export const SIMULATION_HOOK_FILE = "src/platform/hooks/useSimulationResult.ts";
+
+/**
+ * 템플릿 hook 모듈의 옛 자리 (APP-59 이전 `src/hooks/*`). 그 전에 저장한 앱을 복원하면 옛 템플릿 사본이 남아 있을 수 있어
+ * 새 자리와 똑같이 면제한다. 지금 템플릿의 같은 경로는 `src/platform` 을 다시 내보내는 호환 파일이다.
+ */
+const LEGACY_HOOK_FILES: Record<string, string> = {
+  [HOOK_FILE]: "src/hooks/useOntologyFunction.ts",
+  [ACTION_HOOK_FILE]: "src/hooks/useOntologyAction.ts",
+  [SIMULATION_HOOK_FILE]: "src/hooks/useSimulationResult.ts",
+};
+
+/** 템플릿 hook 모듈(새 자리 또는 옛 자리)인가 */
+function isTemplateHookFile(file: string, hookFile: string): boolean {
+  return file === hookFile || file === LEGACY_HOOK_FILES[hookFile];
+}
 export const SIMULATION_NAME = "SIMULATION";
 export const SIMULATION_PICKER_HOOK_NAME = "useSimulationSavedStates";
 /** Rule Set 의 Scenario 목록 (AOS-9131). 고르기 hook 과 같은 Rule Set key 공간이다 */
@@ -1018,7 +1033,7 @@ function pickPredicate(program: Node, space: KeySpace): (arg: Node, call: Node) 
 
 /** 템플릿 hook 파일은 면제, 다른 파일이 hook 을 새로 만들면 위반이다 */
 function spaceViolations(program: Node, file: string, ids: Map<string, string>, space: KeySpace): { violations: DataflowViolation[]; redefined: boolean } {
-  if (file === space.hookFile) return { violations: [], redefined: false };
+  if (isTemplateHookFile(file, space.hookFile)) return { violations: [], redefined: false };
   const violations = collectViolations(program, file, ids, space);
   let redefined = false;
   for (const hook of space.hooks) {
@@ -1111,7 +1126,7 @@ function sumsWithoutInitial(call: Node): boolean {
 // overlay 결과의 items 를 다시 더하는 코드 (AOS-8037). 파일 안 이름만 본다.
 // ponytail: 스코프를 구분하지 않는 이름 추적이다. 다른 함수의 같은 이름 변수도 같은 값으로 본다
 function overlayResumViolations(program: Node, file: string): DataflowViolation[] {
-  if (file === SIMULATION_HOOK_FILE) return [];
+  if (isTemplateHookFile(file, SIMULATION_HOOK_FILE)) return [];
   const results = new Set<string>(); // overlay hook 결과
   const datas = new Set<string>(); // 결과의 data
   const items = new Set<string>(); // data.items
