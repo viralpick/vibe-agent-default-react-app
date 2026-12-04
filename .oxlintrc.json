@@ -39,8 +39,8 @@
             "message": "GUIDE.md §5.3 — 존재하지 않는 경로. @enhans/synapse 사용"
           },
           {
-            "group": ["@/lib/api", "@/lib/commerce-sdk"],
-            "message": "GUIDE.md §5.2 — useApiClient는 @/api/api.client에서만"
+            "group": ["@/lib/api", "@/lib/commerce-sdk", "@/platform/lib/api", "@/platform/lib/commerce-sdk"],
+            "message": "GUIDE.md §5.2 — useApiClient는 @/platform/api/api.client에서만"
           },
           {
             "group": ["antd", "@mui/*", "@chakra-ui/*", "react-bootstrap"],

@@ -6,7 +6,7 @@ const post = vi.fn();
 const get = vi.fn();
 // 실제 useApiClient 처럼 렌더마다 같은 client 를 돌려준다
 const client = { post, get };
-vi.mock("@/api/api.client", () => ({ useApiClient: () => client }));
+vi.mock("@/platform/api/api.client", () => ({ useApiClient: () => client }));
 
 const MARGIN = { id: "saved-1" };
 const BASE = { id: "saved-0" };

@@ -868,3 +868,28 @@ const TENANT_ID = "1";
     expect(result.simulationViolations).toEqual([]);
   });
 });
+
+describe("템플릿 hook 모듈의 옛 자리 (APP-59)", () => {
+  function analyzeAt(file: string, body: string) {
+    const ast = parse(body, { sourceType: "module", plugins: ["typescript", "jsx"] }) as unknown as Node;
+    return analyzeDataflow(ast, file);
+  }
+  const HOOK_SOURCE = `
+    export function useOntologyFunction(id: string) {
+      return apiClient.post(\`/ontology-functions/\${id}/run\`);
+    }
+  `;
+
+  it.each(["src/platform/hooks/useOntologyFunction.ts", "src/hooks/useOntologyFunction.ts"])(
+    "%s 는 hook 을 선언해도 위반이 아니다",
+    (file) => {
+      const result = analyzeAt(file, HOOK_SOURCE);
+      expect(result.violations).toEqual([]);
+    },
+  );
+
+  it("앱 파일이 같은 hook 을 새로 만들면 위반이다", () => {
+    const result = analyzeAt("src/modules/useOntologyFunction.ts", HOOK_SOURCE);
+    expect(result.violations.map((v) => v.rule)).toContain("hook-redefined");
+  });
+});

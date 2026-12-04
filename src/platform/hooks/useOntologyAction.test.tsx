@@ -6,7 +6,7 @@ import { resetLocalMockState } from "./localMock";
 
 const post = vi.fn();
 const get = vi.fn();
-vi.mock("@/api/api.client", () => ({ useApiClient: () => ({ post, get }) }));
+vi.mock("@/platform/api/api.client", () => ({ useApiClient: () => ({ post, get }) }));
 
 const APPROVE = { id: "act-1" };
 const RUNS = "/ontology-actions/act-1/runs";
