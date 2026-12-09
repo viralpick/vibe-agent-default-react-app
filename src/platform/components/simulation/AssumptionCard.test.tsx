@@ -1,0 +1,63 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { AssumptionCard, type AssumptionEditFields } from "./AssumptionCard";
+
+const fieldValue = (name: string) => screen.getByText(name, { selector: "dt" }).nextElementSibling?.textContent;
+
+describe("가정 카드", () => {
+  it("Ask 패널과 같은 대상 · 방법 · 조건 칸과 지금 값 덧말로 보인다", () => {
+    render(<AssumptionCard target="제품 원가" method="% 조정 · +10%" condition="카테고리 = A" current="5,000" />);
+
+    expect(fieldValue("대상")).toBe("제품 원가");
+    expect(fieldValue("방법")).toBe("% 조정 · +10%지금 5,000");
+    expect(fieldValue("조건")).toBe("카테고리 = A");
+  });
+
+  it("지금 값이 비어 있으면 덧말을 붙이지 않는다", () => {
+    render(<AssumptionCard target="제품 원가" method="% 조정 · +10%" condition="카테고리 = A" current="" />);
+
+    expect(fieldValue("방법")).toBe("% 조정 · +10%");
+  });
+});
+
+const editFields = (overrides: Partial<AssumptionEditFields> = {}): AssumptionEditFields => ({
+  method: "percent",
+  methods: ["percent", "set"],
+  value: "10",
+  onMethodChange: vi.fn(),
+  onValueChange: vi.fn(),
+  ...overrides,
+});
+
+describe("가정 카드 — 편집 칸", () => {
+  it("방법과 값을 바꾸면 부르는 쪽에 알리고, 칸의 값은 스스로 바꾸지 않는다", async () => {
+    const edit = editFields();
+    render(<AssumptionCard target="제품 원가" method="% 조정 · +10%" condition="카테고리 = A" edit={edit} />);
+
+    await userEvent.type(screen.getByRole("textbox", { name: "값" }), "5");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "방법" }), "값으로 고정");
+
+    expect(edit.onValueChange).toHaveBeenCalledWith("105");
+    expect(screen.getByRole("textbox", { name: "값" })).toHaveValue("10");
+    expect(edit.onMethodChange).toHaveBeenCalledWith("set");
+  });
+});
+
+describe("가정 카드 — 숫자가 아닌 대상과 읽기 전용", () => {
+  it("고를 수 있는 방법이 값으로 고정뿐이면 선택지도 하나다", () => {
+    render(
+      <AssumptionCard target="등급" method="값으로 고정 · B" condition="전체" edit={editFields({ method: "set", methods: ["set"], value: "B" })} />,
+    );
+
+    const options = screen.getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual(["값으로 고정"]);
+  });
+
+  it("편집 칸을 넘기지 않으면 고칠 칸이 없다", () => {
+    render(<AssumptionCard target="제품 원가" method="+100" condition="전체" />);
+
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  });
+});
