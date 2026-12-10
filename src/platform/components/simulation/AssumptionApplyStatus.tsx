@@ -22,7 +22,7 @@ export type AssumptionApplyState =
       elapsedMs: number;
       changedCount?: { before: number; after: number };
     }
-  /** message 는 서버가 준 오류 글. 없으면 기본 문구를 보인다 */
+  /** message 는 사용자에게 그대로 보여 줄 문구만 넘긴다(오류 코드 · 내부 메시지는 넘기지 않는다). 없으면 실패한 단계에 맞는 기본 문구를 보인다 */
   | { stage: "failed"; steps: AssumptionApplyStep[]; message: string | null }
   /** 아래 넷은 앱 화면에만 있는 결과다. conflict · forbidden 은 아무것도 저장되지 않아 안내 문구만 보인다 */
   | { stage: "conflict" }

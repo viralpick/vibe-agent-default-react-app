@@ -4,8 +4,11 @@
 /** 앱 화면에서 고를 수 있는 방법. 서버 조작 PERCENT_CHANGE · SET 과 짝이다. 서버의 DELTA 는 편집하지 않는다 */
 export type AssumptionMethod = "percent" | "set";
 
+/** 카드에 보일 수 있는 방법. 편집하지 않는 서버의 DELTA(더하기)도 읽기 전용으로 보인다 */
+export type AssumptionDisplayMethod = AssumptionMethod | "delta";
+
 export const ASSUMPTION_TEXT = {
-  methods: { percent: "% 조정", set: "값으로 고정" },
+  methods: { percent: "% 조정", set: "값으로 고정", delta: "더하기" },
   fields: {
     target: "대상",
     method: "방법",
@@ -54,15 +57,53 @@ export function formatElapsed(ms: number): string {
   return `${minutes}분 ${seconds}초`;
 }
 
-/** value 는 입력 중인 글자 그대로다. 앞뒤 공백은 떼고, 비었으면 방법 이름만, % 조정은 부호가 없으면 + 를 붙인다 */
-export function formatMethodLine(method: AssumptionMethod, value: string): string {
+const DECIMAL = /^([+-]?)(\d+)(?:\.(\d*))?$/;
+
+/** 숫자로 읽히면 부호 · 정수부 · 끝 0 을 뗀 소수부. 아니면 null */
+function parseDecimal(text: string): { negative: boolean; integer: string; fraction: string } | null {
+  const match = DECIMAL.exec(text);
+  if (!match) return null;
+  const integer = match[2].replace(/^0+(?=\d)/, "");
+  const fraction = (match[3] ?? "").replace(/0+$/, "");
+  const negative = match[1] === "-" && !(integer === "0" && fraction === "");
+  return { negative, integer, fraction };
+}
+
+function magnitude({ integer, fraction }: { integer: string; fraction: string }): string {
+  // 서버와 같이 정수만 천 단위 쉼표를 넣고, 소수는 그대로 쓴다
+  if (fraction === "") return integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${integer}.${fraction}`;
+}
+
+/** 값으로 고정의 값 글. 음수는 하이픈 그대로 */
+function plainValue(text: string): string {
+  const number = parseDecimal(text);
+  if (!number) return text;
+  return `${number.negative ? "-" : ""}${magnitude(number)}`;
+}
+
+/** % 조정 · 더하기의 값 글. 0 이상은 +, 음수는 수학 빼기 기호(−) */
+function signedValue(text: string): string {
+  const number = parseDecimal(text);
+  if (!number) return text;
+  return `${number.negative ? "\u2212" : "+"}${magnitude(number)}`;
+}
+
+/**
+ * Ask 패널의 방법 글(서버가 만든다)과 같은 규칙이다. value 는 입력 중인 글자 그대로라 앞뒤 공백을 떼고,
+ * 비었으면 방법 이름만 쓴다. 숫자로 읽히지 않는 값은 글자 그대로 쓴다
+ */
+export function formatMethodLine(method: AssumptionDisplayMethod, value: string): string {
   const name = ASSUMPTION_TEXT.methods[method];
   const trimmed = value.trim();
   if (trimmed === "") return name;
   switch (method) {
     case "percent":
-      return `${name} · ${/^[+-]/.test(trimmed) ? trimmed : `+${trimmed}`}%`;
+      // 칸에 % 까지 쳐도 한 번만 쓴다
+      return `${name} · ${signedValue(trimmed.replace(/%$/, ""))}%`;
+    case "delta":
+      return `${name} · ${signedValue(trimmed)}`;
     case "set":
-      return `${name} · ${trimmed}`;
+      return `${name} · ${plainValue(trimmed)}`;
   }
 }

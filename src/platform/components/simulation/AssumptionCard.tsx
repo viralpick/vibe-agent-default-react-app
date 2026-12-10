@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { ASSUMPTION_TEXT, type AssumptionMethod } from "./assumptionText";
+import { ASSUMPTION_TEXT, formatMethodLine, type AssumptionDisplayMethod, type AssumptionMethod } from "./assumptionText";
 
 /** 방법 · 값 편집 칸. 완전 제어라 칸의 값은 부르는 쪽이 넘긴 값으로만 바뀐다 */
 export interface AssumptionEditFields {
@@ -53,18 +53,22 @@ export function AssumptionEditInputs({ method, methods, value, onMethodChange, o
   );
 }
 
-export interface AssumptionCardProps {
+/**
+ * 방법 칸 글은 카드가 만든다. 편집할 수 있는 가정은 edit 만, 읽기 전용 가정은 method · value 만 받아
+ * 부르는 쪽이 글을 따로 만들어 넘기다 편집 값과 어긋날 일이 없게 한다
+ */
+export type AssumptionCardProps = {
   /** 사람이 읽는 대상 이름 */
   target: string;
-  /** formatMethodLine 으로 만든 방법 글 */
-  method: string;
   /** 사람이 읽는 조건 글 */
   condition: string;
   /** 지금 값. 비어 있지 않으면 Ask 패널처럼 방법 옆에 "지금 {value}" 덧말을 붙인다 */
   current?: string;
-  /** 없으면 읽기 전용이다(서버에 DELTA 로 저장된 가정, 고칠 권한이 없을 때) */
-  edit?: AssumptionEditFields;
-}
+} & (
+  | { edit: AssumptionEditFields; method?: never; value?: never }
+  /** 읽기 전용: 서버에 DELTA 로 저장된 가정, 고칠 권한이 없을 때 */
+  | { method: AssumptionDisplayMethod; value: string; edit?: never }
+);
 
 /** Ask 패널 확인 카드의 칸과 같은 모양: 이름 위에 값을 쌓는다 */
 function Field({ label, value, note }: { label: string; value: string; note?: string }) {
@@ -79,14 +83,16 @@ function Field({ label, value, note }: { label: string; value: string; note?: st
   );
 }
 
-export function AssumptionCard({ target, method, condition, current, edit }: AssumptionCardProps) {
+export function AssumptionCard(props: AssumptionCardProps) {
+  const { target, condition, current, edit } = props;
+  const methodLine = edit ? formatMethodLine(edit.method, edit.value) : formatMethodLine(props.method, props.value);
   return (
     <div className="space-y-3 rounded-card bg-bg-sunken p-4">
       <dl className="space-y-2 text-body-lg">
         <Field label={ASSUMPTION_TEXT.fields.target} value={target} />
         <Field
           label={ASSUMPTION_TEXT.fields.method}
-          value={method}
+          value={methodLine}
           note={current ? ASSUMPTION_TEXT.fields.current(current) : undefined}
         />
         <Field label={ASSUMPTION_TEXT.fields.condition} value={condition} />
