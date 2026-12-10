@@ -24,13 +24,14 @@ export const ASSUMPTION_TEXT = {
   // Ask 패널은 "… 바꾸고 알려 드릴게요." 다. 앱 화면은 대화창이 없어 끝난 뒤 따로 알리지 않으므로 이 한 줄만 다르다.
   runningNote: "계산 중이에요. 끝나면 대시보드가 새 결과로 바뀌어요.",
   stepsSummary: (count: number, elapsed: string) => `${count}단계 · ${elapsed}`,
-  changedSummary: (before: number, after: number) => `기준값과 달라진 칸이 ${before}개 → ${after}개가 됐어요`,
+  changedSummary: (before: number, after: number) => `기준값과 달라진 칸 ${before}개 → ${after}개`,
   recalculate: "다시 계산",
   recalculateWarning: "다시 계산하면 이 시나리오를 쓰는 모든 화면의 결과가 바뀌어요. 계산은 몇 분 걸려요.",
   recalculateRunning: "다시 계산 중",
   recalculateLocked: "실행 권한이 있는 사람만 다시 계산할 수 있어요.",
   addAssumption: "가정 추가",
   candidatePlaceholder: "바꿀 대상을 고르세요",
+  methodPlaceholder: "방법을 고르세요",
   noCandidates: "더할 수 있는 대상이 없어요",
   failedFallback: "다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.",
   outcome: {
@@ -51,10 +52,11 @@ export function formatElapsed(ms: number): string {
   return `${minutes}분 ${seconds}초`;
 }
 
-/** value 는 입력 중인 글자 그대로다. 앞뒤 공백은 떼고, % 조정은 부호가 없으면 + 를 붙인다 */
+/** value 는 입력 중인 글자 그대로다. 앞뒤 공백은 떼고, 비었으면 방법 이름만, % 조정은 부호가 없으면 + 를 붙인다 */
 export function formatMethodLine(method: AssumptionMethod, value: string): string {
   const name = ASSUMPTION_TEXT.methods[method];
   const trimmed = value.trim();
+  if (trimmed === "") return name;
   switch (method) {
     case "percent":
       return `${name} · ${/^[+-]/.test(trimmed) ? trimmed : `+${trimmed}`}%`;

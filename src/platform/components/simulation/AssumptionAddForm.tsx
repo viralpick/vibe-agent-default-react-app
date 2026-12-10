@@ -22,7 +22,7 @@ export function AssumptionAddForm({ candidates, candidateId, onCandidateChange, 
   const hasCandidates = candidates.length > 0;
   // 후보 목록에 없는 id 가 남아 있으면 고르지 않은 것으로 본다. 화면에 보이는 대상과 더할 대상이 갈리지 않게 한다.
   const selectedId = candidates.some((candidate) => candidate.id === candidateId) ? candidateId : null;
-  const canAdd = selectedId !== null && edit.value.trim() !== "";
+  const canAdd = selectedId !== null && edit.methods.includes(edit.method) && edit.value.trim() !== "";
   return (
     <div className="space-y-3 rounded-card bg-bg-sunken p-4">
       {hasCandidates ? null : <p className="text-body text-text-tertiary">{ASSUMPTION_TEXT.noCandidates}</p>}

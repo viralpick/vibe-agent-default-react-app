@@ -74,3 +74,17 @@ describe("가정 더하기 — 목록에 없는 대상", () => {
     expect(p.onAdd).not.toHaveBeenCalled();
   });
 });
+
+describe("가정 더하기 — 고를 수 없는 방법", () => {
+  it("방법이 고를 수 있는 목록 밖이면 가정 추가가 잠긴다", async () => {
+    const p = props({
+      edit: { method: "percent", methods: ["set"], value: "서울", onMethodChange: vi.fn(), onValueChange: vi.fn() },
+    });
+    render(<AssumptionAddForm {...p} />);
+
+    const button = screen.getByRole("button", { name: "가정 추가" });
+    expect(button).toBeDisabled();
+    await userEvent.click(button);
+    expect(p.onAdd).not.toHaveBeenCalled();
+  });
+});

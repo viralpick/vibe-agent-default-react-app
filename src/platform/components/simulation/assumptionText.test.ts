@@ -27,4 +27,9 @@ describe("방법 글", () => {
     expect(formatMethodLine("percent", "+10")).toBe("% 조정 · +10%");
     expect(formatMethodLine("percent", " -5 ")).toBe("% 조정 · -5%");
   });
+
+  it("값이 비었거나 공백뿐이면 방법 이름만 쓴다", () => {
+    expect(formatMethodLine("percent", "")).toBe("% 조정");
+    expect(formatMethodLine("set", "  ")).toBe("값으로 고정");
+  });
 });

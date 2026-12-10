@@ -54,6 +54,29 @@ describe("가정 카드 — 숫자가 아닌 대상과 읽기 전용", () => {
     expect(options).toEqual(["값으로 고정"]);
   });
 
+  it("숫자 대상(% 조정을 고를 수 있음)에만 숫자 키패드를 띄운다", () => {
+    const { unmount } = render(
+      <AssumptionCard target="등급" method="값으로 고정 · B" condition="전체" edit={editFields({ method: "set", methods: ["set"], value: "B" })} />,
+    );
+    expect(screen.getByRole("textbox", { name: "값" })).not.toHaveAttribute("inputmode");
+    unmount();
+
+    render(<AssumptionCard target="제품 원가" method="% 조정 · +10%" condition="전체" edit={editFields()} />);
+    expect(screen.getByRole("textbox", { name: "값" })).toHaveAttribute("inputmode", "decimal");
+  });
+
+  it("방법이 고를 수 있는 목록 밖이면 빈 칸을 보이고, 방법을 고르면 부르는 쪽에 알린다", async () => {
+    const edit = editFields({ method: "percent", methods: ["set"], value: "서울" });
+    render(<AssumptionCard target="판매 지역" method="값으로 고정 · 서울" condition="전체" edit={edit} />);
+
+    const select = screen.getByRole("combobox", { name: "방법" });
+    expect(select).toHaveValue("");
+    expect(screen.getByRole("option", { name: "방법을 고르세요" })).toBeInTheDocument();
+
+    await userEvent.selectOptions(select, "값으로 고정");
+    expect(edit.onMethodChange).toHaveBeenCalledWith("set");
+  });
+
   it("편집 칸을 넘기지 않으면 고칠 칸이 없다", () => {
     render(<AssumptionCard target="제품 원가" method="+100" condition="전체" />);
 

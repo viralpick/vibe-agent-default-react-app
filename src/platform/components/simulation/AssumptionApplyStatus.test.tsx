@@ -104,7 +104,7 @@ describe("적용 상태 — 결과 요약", () => {
     { key: "compute", status: "done" },
     { key: "refresh", status: "done" },
   ];
-  const summary = "기준값과 달라진 칸이 2개 → 3개가 됐어요";
+  const summary = "기준값과 달라진 칸 2개 → 3개";
 
   it("달라진 칸 수가 있으면 결과 요약 문장을 보인다", () => {
     render(<AssumptionApplyStatus state={{ stage: "done", steps, elapsedMs: 3000, changedCount: { before: 2, after: 3 } }} />);

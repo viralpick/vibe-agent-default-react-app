@@ -3,7 +3,7 @@ import { ASSUMPTION_TEXT, type AssumptionMethod } from "./assumptionText";
 
 /** 방법 · 값 편집 칸. 완전 제어라 칸의 값은 부르는 쪽이 넘긴 값으로만 바뀐다 */
 export interface AssumptionEditFields {
-  /** methods 안의 값이어야 한다. 대상을 바꿔 고를 수 있는 방법이 줄면 부르는 쪽이 함께 맞춘다 */
+  /** methods 밖이면(대상을 바꿔 고를 수 있는 방법이 줄었을 때) 방법 칸을 비워 보이고, 사용자가 다시 고르면 onMethodChange 로 알린다 */
   method: AssumptionMethod;
   /** 고를 수 있는 방법. 숫자가 아닌 대상은 ["set"] */
   methods: readonly AssumptionMethod[];
@@ -16,14 +16,21 @@ export interface AssumptionEditFields {
 /** 가정 카드와 가정 더하기가 함께 쓰는 방법 · 값 칸 */
 export function AssumptionEditInputs({ method, methods, value, onMethodChange, onValueChange }: AssumptionEditFields) {
   const valueId = useId();
+  // 목록 밖 방법을 첫 옵션처럼 보이면 화면과 넘길 값이 갈린다. 빈 칸으로 보여 다시 고르게 한다
+  const isKnownMethod = methods.includes(method);
   return (
     <div className="flex items-center gap-2 text-body">
       <select
         aria-label={ASSUMPTION_TEXT.fields.method}
-        value={method}
+        value={isKnownMethod ? method : ""}
         onChange={(event) => onMethodChange(event.target.value as AssumptionMethod)}
         className="rounded-nested border border-border-default bg-bg-page px-2 py-1 text-text-primary"
       >
+        {isKnownMethod ? null : (
+          <option value="" disabled>
+            {ASSUMPTION_TEXT.methodPlaceholder}
+          </option>
+        )}
         {methods.map((option) => (
           <option key={option} value={option}>
             {ASSUMPTION_TEXT.methods[option]}
@@ -36,7 +43,8 @@ export function AssumptionEditInputs({ method, methods, value, onMethodChange, o
       <input
         id={valueId}
         type="text"
-        inputMode="decimal"
+        // % 조정을 고를 수 있는 대상만 숫자다. 글자 값(["set"])에는 일반 키패드를 띄운다
+        inputMode={methods.includes("percent") ? "decimal" : undefined}
         value={value}
         onChange={(event) => onValueChange(event.target.value)}
         className="w-28 rounded-nested border border-border-default bg-bg-page px-2 py-1 text-text-primary"
