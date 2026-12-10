@@ -34,6 +34,8 @@ export const ASSUMPTION_TEXT = {
   methodPlaceholder: "방법을 고르세요",
   noCandidates: "더할 수 있는 대상이 없어요",
   failedFallback: "다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.",
+  // 저장 실행 · 계산은 끝나 저장본이 생긴 뒤다. 다시 계산을 누르게 하지 않는다
+  refreshFailedFallback: "계산은 끝났어요. 화면을 새로 고쳐 결과를 확인해 주세요.",
   outcome: {
     conflict: "다른 사람이 먼저 가정을 바꿨어요. 바뀐 가정을 확인한 뒤 다시 계산해 주세요.",
     forbidden: "다시 계산할 권한이 없어요. 실행 권한은 관리자에게 요청해 주세요.",

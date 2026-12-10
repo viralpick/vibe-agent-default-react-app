@@ -24,11 +24,12 @@ export type AssumptionApplyState =
     }
   /** message 는 서버가 준 오류 글. 없으면 기본 문구를 보인다 */
   | { stage: "failed"; steps: AssumptionApplyStep[]; message: string | null }
-  /** 아래 넷은 앱 화면에만 있는 결과다. 단계를 거치지 않고 안내 문구만 보인다 */
+  /** 아래 넷은 앱 화면에만 있는 결과다. conflict · forbidden 은 아무것도 저장되지 않아 안내 문구만 보인다 */
   | { stage: "conflict" }
   | { stage: "forbidden" }
-  | { stage: "no_changes" }
-  | { stage: "blocked" };
+  /** no_changes · blocked 는 가정 반영이 끝난 뒤 저장 실행이 돌려준 결과다. steps 를 넘기면 단계 목록을 문구 위에 보인다 */
+  | { stage: "no_changes"; steps?: AssumptionApplyStep[] }
+  | { stage: "blocked"; steps?: AssumptionApplyStep[] };
 
 function stepName(step: AssumptionApplyStep): string {
   if (step.key === "compute" && step.status === "running") return ASSUMPTION_TEXT.steps.computeRunning;
@@ -94,6 +95,12 @@ function StepList({ steps }: { steps: AssumptionApplyStep[] }) {
   );
 }
 
+/** 서버 글이 없을 때의 기본 문구. 새로 고치기만 실패했으면 계산은 끝난 것이다 */
+function failedFallback(steps: AssumptionApplyStep[]): string {
+  const failed = steps.find((step) => step.status === "failed");
+  return failed?.key === "refresh" ? ASSUMPTION_TEXT.refreshFailedFallback : ASSUMPTION_TEXT.failedFallback;
+}
+
 function DoneSummary({ steps, elapsedMs }: { steps: AssumptionApplyStep[]; elapsedMs: number }) {
   const [isOpen, setIsOpen] = useState(false);
   return (
@@ -142,15 +149,21 @@ export function AssumptionApplyStatus({ state }: { state: AssumptionApplyState }
       return (
         <div role="status" aria-live="polite" className="space-y-2">
           <StepList steps={state.steps} />
-          <p className="text-body text-status-danger">{state.message ?? ASSUMPTION_TEXT.failedFallback}</p>
+          <p className="text-body text-status-danger">{state.message ?? failedFallback(state.steps)}</p>
         </div>
       );
     case "conflict":
     case "forbidden":
+      return (
+        <div role="status" aria-live="polite">
+          <p className="text-body text-text-primary">{ASSUMPTION_TEXT.outcome[state.stage]}</p>
+        </div>
+      );
     case "no_changes":
     case "blocked":
       return (
-        <div role="status" aria-live="polite">
+        <div role="status" aria-live="polite" className="space-y-2">
+          {state.steps ? <StepList steps={state.steps} /> : null}
           <p className="text-body text-text-primary">{ASSUMPTION_TEXT.outcome[state.stage]}</p>
         </div>
       );

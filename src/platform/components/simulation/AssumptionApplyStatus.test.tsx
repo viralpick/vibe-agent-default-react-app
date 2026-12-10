@@ -64,6 +64,18 @@ describe("적용 상태 — 실패", () => {
 
     expect(screen.getByText("다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.")).toBeInTheDocument();
   });
+
+  it("새로 고치기 단계만 실패하고 서버 오류 글이 없으면 계산은 끝났다고 알린다", () => {
+    const steps: AssumptionApplyStep[] = [
+      { key: "apply", status: "done" },
+      { key: "compute", status: "done" },
+      { key: "refresh", status: "failed" },
+    ];
+    render(<AssumptionApplyStatus state={{ stage: "failed", steps, message: null }} />);
+
+    expect(screen.getByText("계산은 끝났어요. 화면을 새로 고쳐 결과를 확인해 주세요.")).toBeInTheDocument();
+    expect(screen.queryByText("다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.")).not.toBeInTheDocument();
+  });
 });
 
 describe("적용 상태 — 끝남", () => {
@@ -130,6 +142,22 @@ describe("적용 상태 — 앱 화면에만 있는 결과", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent(text);
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["no_changes", "바뀐 가정이 없어 새로 계산하지 않았어요."],
+    ["blocked", "지금 가정으로는 계산할 수 없어요. 가정을 고친 뒤 다시 계산해 주세요."],
+  ] as const)("%s 에 단계 목록을 넘기면 가정 반영까지 끝난 단계와 문구를 함께 보인다", (stage, text) => {
+    const steps: AssumptionApplyStep[] = [
+      { key: "apply", status: "done", elapsedMs: 800 },
+      { key: "compute", status: "pending" },
+      { key: "refresh", status: "pending" },
+    ];
+    render(<AssumptionApplyStatus state={{ stage, steps }} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    expect(stepLines()).toEqual(["가정 추가 · 반영1초", "저장 실행 · 계산", "대시보드 새로 고치기"]);
+    expect(within(screen.getAllByRole("listitem")[0]).getByRole("img", { name: "끝남" })).toBeInTheDocument();
   });
 
   it("대기 상태는 아무것도 그리지 않는다", () => {
