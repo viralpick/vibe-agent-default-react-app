@@ -114,7 +114,7 @@ function DoneSummary({ steps, elapsedMs }: { steps: AssumptionApplyStep[]; elaps
         <Check className="size-4 text-status-success" strokeWidth={2} />
         <span>{ASSUMPTION_TEXT.stepsSummary(steps.length, formatElapsed(elapsedMs))}</span>
         <ChevronDown
-          className={isOpen ? "size-3.5 rotate-180 transition-transform" : "size-3.5 transition-transform"}
+          className={isOpen ? "size-4 rotate-180 transition-transform" : "size-4 transition-transform"}
           strokeWidth={1.5}
         />
       </button>

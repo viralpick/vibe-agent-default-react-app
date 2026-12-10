@@ -47,7 +47,7 @@ export function AssumptionEditInputs({ method, methods, value, onMethodChange, o
         inputMode={methods.includes("percent") ? "decimal" : undefined}
         value={value}
         onChange={(event) => onValueChange(event.target.value)}
-        className="w-28 rounded-nested border border-border-default bg-bg-page px-2 py-1 text-text-primary"
+        className="w-32 rounded-nested border border-border-default bg-bg-page px-2 py-1 text-text-primary"
       />
     </div>
   );
