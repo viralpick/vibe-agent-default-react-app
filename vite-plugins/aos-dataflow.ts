@@ -44,6 +44,8 @@ import { AosProject } from "./aos-project";
 // `const picker = useSimulationSavedStates(…)` 의 `picker.selected` · `const { selected } = …` 의 `selected` 를 넘기면
 // SIMULATION.k 대신 받는다. 다른 값(prop 으로 받은 저장본, 다시 대입할 수 있는 let, 직접 만든 `{ id }`)은 그대로 위반이다.
 // Rule Set 위반도 simulationViolations 에 싣는다 — 소비자가 보는 칸은 그대로다.
+// 가정을 읽고 고쳐 다시 계산하는 `useSimulationAssumptions` · `useApplyAssumptions(SIMULATION_RULE_SETS.k)` (AOS-9764)도 같은 공간이다.
+// 두 hook 은 따로 둔 템플릿 모듈(useSimulationAssumptions.ts)이 제공한다.
 
 export const HOOK_NAME = "useOntologyFunction";
 /** 템플릿이 제공하는 hook 모듈 — `/ontology-functions/{id}/run` 을 직접 부를 수 있는 유일한 자리 */
@@ -75,9 +77,23 @@ const LEGACY_HOOK_FILES: Record<string, string> = {
   [SIMULATION_HOOK_FILE]: "src/hooks/useSimulationResult.ts",
 };
 
-/** 템플릿 hook 모듈(새 자리 또는 옛 자리)인가 */
+/** 가정을 읽고 고쳐 다시 계산하는 hook 모듈 (AOS-9764). 저장본 고르기와 같은 Rule Set key 공간이다 */
+export const SIMULATION_ASSUMPTION_HOOK_NAMES = ["useSimulationAssumptions", "useApplyAssumptions"];
+export const SIMULATION_ASSUMPTION_HOOK_FILE = "src/platform/hooks/useSimulationAssumptions.ts";
+
+/** 한 key 공간의 hook 을 나눠 둔 템플릿 모듈 — 그 공간의 hook 모듈과 똑같이 면제한다 */
+const SIBLING_HOOK_FILES: Record<string, string[]> = {
+  [SIMULATION_HOOK_FILE]: [SIMULATION_ASSUMPTION_HOOK_FILE],
+};
+
+/** hook 을 제공하는 템플릿 모듈이 그 공간의 hook 모듈과 다를 때 */
+const HOOK_FILE_OF: Record<string, string> = Object.fromEntries(
+  SIMULATION_ASSUMPTION_HOOK_NAMES.map((hook) => [hook, SIMULATION_ASSUMPTION_HOOK_FILE]),
+);
+
+/** 템플릿 hook 모듈(새 자리 · 옛 자리 · 같은 공간의 다른 모듈)인가 */
 function isTemplateHookFile(file: string, hookFile: string): boolean {
-  return file === hookFile || file === LEGACY_HOOK_FILES[hookFile];
+  return file === hookFile || file === LEGACY_HOOK_FILES[hookFile] || (SIBLING_HOOK_FILES[hookFile]?.includes(file) ?? false);
 }
 export const SIMULATION_NAME = "SIMULATION";
 export const SIMULATION_PICKER_HOOK_NAME = "useSimulationSavedStates";
@@ -192,7 +208,7 @@ const SIMULATION_SPACE: KeySpace = {
 
 // 위반만 본다. 목록 조회는 결과 값을 담지 않아 직접 호출을 따로 막지 않는다 — 결과(overlay) 직접 호출은 SIMULATION_SPACE 가 잡는다
 const SIMULATION_RULE_SET_SPACE: KeySpace = {
-  hooks: [SIMULATION_PICKER_HOOK_NAME, SIMULATION_SCENARIOS_HOOK_NAME],
+  hooks: [SIMULATION_PICKER_HOOK_NAME, SIMULATION_SCENARIOS_HOOK_NAME, ...SIMULATION_ASSUMPTION_HOOK_NAMES],
   hookFile: SIMULATION_HOOK_FILE,
   constants: SIMULATION_RULE_SETS_NAME,
   directField: null,
@@ -1043,7 +1059,7 @@ function spaceViolations(program: Node, file: string, ids: Map<string, string>, 
     violations.push({
       rule: space.rules.redefined,
       loc: locOf(file, declaration),
-      message: `${hook} 는 템플릿(${space.hookFile})이 제공합니다 — 같은 이름으로 새로 만들지 말고 import 해서 쓰세요`,
+      message: `${hook} 는 템플릿(${HOOK_FILE_OF[hook] ?? space.hookFile})이 제공합니다 — 같은 이름으로 새로 만들지 말고 import 해서 쓰세요`,
     });
   }
   return { violations, redefined };

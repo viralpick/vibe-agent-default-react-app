@@ -893,3 +893,84 @@ describe("템플릿 hook 모듈의 옛 자리 (APP-59)", () => {
     expect(result.violations.map((v) => v.rule)).toContain("hook-redefined");
   });
 });
+
+describe("analyzeDataflow — 가정을 고쳐 다시 계산하는 hook (AOS-9764)", () => {
+  const ASSUME_HEADER = `
+const SIMULATION_RULE_SETS = { cost: { id: "rule-set-cost", description: "원가 계산" } };
+const TENANT_ID = "1";
+`;
+
+  function analyzeAssume(body: string, file = FILE) {
+    const ast = parse(ASSUME_HEADER + body, { sourceType: "module", plugins: ["typescript", "jsx"] }) as unknown as Node;
+    return analyzeDataflow(ast, file);
+  }
+
+  it("가정 hook 과 다시 계산 hook 을 Rule Set 상수로 부르면 위반이 없고 시뮬레이션 hook 을 쓰는 파일이다", () => {
+    const result = analyzeAssume(`
+      export default function App() {
+        const scenarios = useSimulationScenarios(SIMULATION_RULE_SETS.cost, { tenantId: TENANT_ID });
+        const picker = useSimulationSavedStates(SIMULATION_RULE_SETS.cost, { tenantId: TENANT_ID, scenarioId: "s1" });
+        const assumptions = useSimulationAssumptions(SIMULATION_RULE_SETS.cost, { tenantId: TENANT_ID, scenarioId: "s1" });
+        const apply = useApplyAssumptions(SIMULATION_RULE_SETS.cost, { tenantId: TENANT_ID, scenarioId: "s1", picker, assumptions });
+        return <div>{scenarios.scenarios.length}{assumptions.variables.length}{apply.state.stage}</div>;
+      }
+    `);
+
+    expect(result.simulationViolations).toEqual([]);
+    expect(result.usesSimulationHook).toBe(true);
+  });
+
+  it("가정 hook 만 쓰는 파일도 시뮬레이션 hook 을 쓰는 파일이다", () => {
+    const result = analyzeAssume(`
+      export default function App() {
+        const assumptions = useSimulationAssumptions(SIMULATION_RULE_SETS.cost, { tenantId: TENANT_ID, scenarioId: "s1" });
+        return <div>{assumptions.variables.length}</div>;
+      }
+    `);
+
+    expect(result.usesSimulationHook).toBe(true);
+  });
+
+  it("첫 인자가 Rule Set 상수가 아니거나 동적 key 면 위반이다", () => {
+    const result = analyzeAssume(`
+      export default function App({ name }) {
+        const ruleSet = { id: "forged" };
+        const assumptions = useSimulationAssumptions(ruleSet, { tenantId: TENANT_ID, scenarioId: "s1" });
+        const apply = useApplyAssumptions(SIMULATION_RULE_SETS[name], { tenantId: TENANT_ID, scenarioId: "s1" });
+        return <div>{assumptions.status}{apply.state.stage}</div>;
+      }
+    `);
+
+    // 동적 key 는 저장본 고르기 hook 과 같이 첫 인자 위반 · 동적 key 위반 둘로 잡힌다
+    expect(result.simulationViolations.map((v) => v.rule).sort()).toEqual([
+      "hook-arg-not-simulation-rule-set",
+      "hook-arg-not-simulation-rule-set",
+      "simulation-rule-set-dynamic-key",
+    ]);
+  });
+
+  it("앱 파일이 같은 이름의 hook 을 새로 만들면 위반이고, 메시지는 그 hook 을 제공하는 템플릿 파일을 가리킨다", () => {
+    const result = analyzeAssume(`
+      function useApplyAssumptions() { return null; }
+      export default function App() {
+        return <div>{useApplyAssumptions(SIMULATION_RULE_SETS.cost, {})}</div>;
+      }
+    `);
+
+    const redefined = result.simulationViolations.filter((v) => v.rule === "simulation-hook-redefined");
+    expect(redefined).toHaveLength(1);
+    expect(redefined[0].message).toContain("src/platform/hooks/useSimulationAssumptions.ts");
+  });
+
+  it("템플릿의 가정 hook 파일은 hook 을 선언해도 위반이 아니다", () => {
+    const result = analyzeAssume(
+      `
+      export function useSimulationAssumptions(ruleSet, options) { return ruleSet; }
+      export function useApplyAssumptions(ruleSet, options) { return ruleSet; }
+    `,
+      "src/platform/hooks/useSimulationAssumptions.ts",
+    );
+
+    expect(result.simulationViolations).toEqual([]);
+  });
+});
