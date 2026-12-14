@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApiClient } from "@/platform/api/api.client";
+import { PostMessageType, type SimulationScenarioSelectedPayload } from "@/platform/types/auth.types";
 
 // 시뮬레이션 저장본 결과 조회 hook (AOS-8037).
 //
@@ -381,6 +382,7 @@ function usePolledList(
 /**
  * Rule Set 하나의 최근 저장본 목록과 고른 저장본 — `GET /simulation/saved-states?ruleSetId=…[&scenarioId=…]`.
  * 시나리오 화면에서 가정을 고쳐 저장하면 다음 다시 읽기에 목록 맨 위에 나타난다.
+ * iframe 안에서는 scenarioId 가 바뀔 때마다 호스트(콘솔)에 `simulation.scenarioSelected` 를 한 번 보낸다(AOS-9764).
  */
 export function useSimulationSavedStates(
   ruleSet: SimulationRuleSetRef,
@@ -405,6 +407,8 @@ export function useSimulationSavedStates(
   const chosenItem = chosen?.key === key ? savedStates.find((item) => item.id === chosen.id) : undefined;
   const selected = chosenItem ?? savedStates[0] ?? null;
 
+  useScenarioSelectedNotice(enabled ? scenarioId : null, ruleSetId);
+
   return {
     savedStates,
     selected,
@@ -416,6 +420,74 @@ export function useSimulationSavedStates(
     error: list.error,
     refetch: list.refetch,
   };
+}
+
+function isEmbedded(): boolean {
+  try {
+    return window.parent !== window;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * 콘솔이 보관한 선택 — 이 문서가 마지막으로 알린 값. 비교 열이 여럿이어도 콘솔은 하나만 보관하므로 문서에 하나만 둔다.
+ * owner 는 그 값을 알린 hook 이다. 다른 열이 사라질 때 이 값을 지우지 않으려고 둔다
+ */
+const hostSelection: { key: string | null; owner: symbol | null; clearTicket: number } = { key: null, owner: null, clearTicket: 0 };
+
+function announce(scenarioId: string | null, ruleSetId: string | null) {
+  if (!isEmbedded()) return;
+  const message: SimulationScenarioSelectedPayload = { type: PostMessageType.SIMULATION_SCENARIO_SELECTED, scenarioId, ruleSetId };
+  window.parent.postMessage(message, "*");
+}
+
+function announceNoSelection() {
+  hostSelection.clearTicket += 1;
+  if (hostSelection.key === null) return;
+  hostSelection.key = null;
+  hostSelection.owner = null;
+  announce(null, null);
+}
+
+/**
+ * 선택 없음은 다음 마이크로태스크에 보낸다. 같은 커밋 안에서 다시 알리면(시나리오 바꾸기 · StrictMode 의 가짜 언마운트) 취소된다 —
+ * 콘솔이 선택 없음과 새 선택을 차례로 받아 잠깐 비는 일을 막는다
+ */
+function scheduleNoSelection() {
+  const ticket = (hostSelection.clearTicket += 1);
+  queueMicrotask(() => {
+    if (hostSelection.clearTicket === ticket) announceNoSelection();
+  });
+}
+
+// React 정리 함수는 페이지를 내릴 때 돌지 않는다. iframe 을 다시 불러오기 직전에 선택 없음을 보내, 새 문서가 시나리오 없이 떠도 낡은 선택이 남지 않게 한다
+if (typeof window !== "undefined") window.addEventListener("pagehide", announceNoSelection);
+
+/**
+ * 고른 시나리오를 호스트(콘솔)에 알린다 — 콘솔 Ask 가 "이 화면의 시나리오" 를 알 수 있게 (AOS-9764).
+ * 바뀔 때만 한 번 보낸다. 선택이 비거나, 이 hook 이 사라지거나, 페이지를 내리면 선택 없음(`scenarioId: null`)을 보낸다.
+ * 선택 없음은 마지막으로 알린 hook 만 보낸다. 호스트 origin 은 환경마다 달라(콘솔 · same-origin 프록시 · 온프렘) 다른 템플릿 메시지처럼 "*" 로 보내고,
+ * 호스트가 event.source 로 이 iframe 인지 확인한다. 그래서 식별자만 싣는다
+ */
+function useScenarioSelectedNotice(scenarioId: string | null | undefined, ruleSetId: string | undefined) {
+  const [self] = useState(() => Symbol("scenario-notice"));
+  useEffect(() => {
+    if (!scenarioId || !ruleSetId) {
+      if (hostSelection.owner === self) scheduleNoSelection();
+      return;
+    }
+    const key = `${scenarioId}|${ruleSetId}`;
+    hostSelection.clearTicket += 1;
+    hostSelection.owner = self;
+    if (hostSelection.key !== key) {
+      hostSelection.key = key;
+      announce(scenarioId, ruleSetId);
+    }
+    return () => {
+      if (hostSelection.owner === self) scheduleNoSelection();
+    };
+  }, [self, scenarioId, ruleSetId]);
 }
 
 /** Rule Set 의 저장본을 가진 Scenario 하나. id 를 `useSimulationSavedStates` 의 scenarioId 옵션으로 넘긴다 */

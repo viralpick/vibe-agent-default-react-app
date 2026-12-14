@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSimulationAggregate, useSimulationOverlay, useSimulationSavedStates, useSimulationScenarios } from "./useSimulationResult";
 
 const post = vi.fn();
@@ -555,5 +556,158 @@ describe("Scenario 단위로 고르기 (AOS-9131)", () => {
 
     await waitFor(() => expect(hook.result.current.status).toBe("success"));
     expect(post).toHaveBeenCalledWith(AGGREGATE, expect.objectContaining({ savedStateIds: ["a1", "b1"] }), expect.anything());
+  });
+});
+
+describe("고른 시나리오를 콘솔에 알린다 (AOS-9764)", () => {
+  const fakeParent = { postMessage: vi.fn() };
+  const RULE_SET = { id: "rule-set-1" };
+
+  beforeEach(() => {
+    fakeParent.postMessage.mockReset();
+    get.mockResolvedValue(ok({ savedStates: [] }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function embedded() {
+    vi.spyOn(window, "parent", "get").mockReturnValue(fakeParent as unknown as Window);
+  }
+
+  function sent() {
+    return fakeParent.postMessage.mock.calls;
+  }
+
+  it("iframe 안에서 시나리오를 고르면 부모에 시나리오 · Rule Set 을 한 번 알린다", async () => {
+    embedded();
+
+    renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    expect(sent()[0]).toEqual([{ type: "simulation.scenarioSelected", scenarioId: "s1", ruleSetId: "rule-set-1" }, "*"]);
+  });
+
+  it("본문에는 type · scenarioId · ruleSetId 셋만 싣는다", async () => {
+    embedded();
+
+    renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    expect(Object.keys(sent()[0][0] as object).sort()).toEqual(["ruleSetId", "scenarioId", "type"]);
+  });
+
+  it("같은 시나리오는 다시 렌더 · StrictMode 에도 한 번이고, 바꾸면 한 번 더 알린다", async () => {
+    embedded();
+    const hook = renderHook(({ scenarioId }) => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId, refreshIntervalMs: 0 }), {
+      initialProps: { scenarioId: "s1" },
+      wrapper: StrictMode,
+    });
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    hook.rerender({ scenarioId: "s1" });
+    hook.rerender({ scenarioId: "s2" });
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    expect(sent()[1][0]).toMatchObject({ scenarioId: "s2" });
+  });
+
+  it.each([null, "", undefined])("시나리오가 비었으면(%j) 알리지 않는다", async (scenarioId) => {
+    embedded();
+
+    renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId, refreshIntervalMs: 0 }));
+    await act(async () => {});
+
+    expect(sent()).toHaveLength(0);
+  });
+
+  const NO_SELECTION = { type: "simulation.scenarioSelected", scenarioId: null, ruleSetId: null };
+
+  it("시나리오를 비우면 선택 없음을 한 번 알린다", async () => {
+    embedded();
+    const hook = renderHook(({ scenarioId }: { scenarioId: string | null }) => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId, refreshIntervalMs: 0 }), {
+      initialProps: { scenarioId: "s1" as string | null },
+    });
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    hook.rerender({ scenarioId: null });
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    expect(sent()[1]).toEqual([NO_SELECTION, "*"]);
+  });
+
+  it("저장본 hook 이 사라지면(시나리오를 고르지 않는 화면으로 이동) 선택 없음을 알린다", async () => {
+    embedded();
+    const hook = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    hook.unmount();
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    expect(sent()[1][0]).toEqual(NO_SELECTION);
+  });
+
+  it("비교 열이 둘이면 마지막으로 알린 열이 사라질 때만 선택 없음을 알린다", async () => {
+    embedded();
+    const first = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const second = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s2", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    first.unmount();
+    await act(async () => {});
+    expect(sent()).toHaveLength(2);
+
+    second.unmount();
+    await waitFor(() => expect(sent()).toHaveLength(3));
+    expect(sent()[2][0]).toEqual(NO_SELECTION);
+  });
+
+  it("페이지를 내리면(iframe 을 다시 불러오기 직전) 선택 없음을 알린다", async () => {
+    embedded();
+    renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(sent()).toHaveLength(2);
+    expect(sent()[1][0]).toEqual(NO_SELECTION);
+  });
+
+  it("숨긴 목록(enabled: false)은 알리지 않고, 보이던 목록을 숨기면 선택 없음을 알린다", async () => {
+    embedded();
+    const hook = renderHook(({ enabled }) => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", enabled, refreshIntervalMs: 0 }), {
+      initialProps: { enabled: false },
+    });
+    await act(async () => {});
+    expect(sent()).toHaveLength(0);
+
+    hook.rerender({ enabled: true });
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    hook.rerender({ enabled: false });
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    expect(sent()[1][0]).toEqual(NO_SELECTION);
+  });
+
+  it("알린 적이 없으면 사라져도 아무것도 보내지 않는다", async () => {
+    embedded();
+    const hook = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: null, refreshIntervalMs: 0 }));
+    await act(async () => {});
+
+    hook.unmount();
+    await act(async () => {});
+
+    expect(sent()).toHaveLength(0);
+  });
+
+  it("iframe 밖에서는 알리지 않는다", async () => {
+    const postMessage = vi.spyOn(window, "postMessage");
+
+    renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await act(async () => {});
+
+    expect(postMessage).not.toHaveBeenCalled();
   });
 });
