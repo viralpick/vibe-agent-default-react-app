@@ -27,7 +27,7 @@ import {
   type VariableCandidateCatalog,
 } from "@/platform/lib/simulationAssumption";
 import { generateNonce } from "@/platform/utils/security.utils";
-import { ABORTED, abortable, pollDelayMs, sleep } from "./polling";
+import { ABORTED, abortable, pollDelayMs, sleep, withDeadline } from "./polling";
 import type { SimulationResultStatus, SimulationRuleSetRef, SimulationSavedStatePicker } from "./useSimulationResult";
 
 // 앱 화면에서 시나리오의 가정을 읽고, 고쳐서 다시 계산하는 hook (AOS-9764).
@@ -178,6 +178,8 @@ export function useSimulationCanExecute({ tenantId }: { tenantId: string }): Sim
 
 /** 반영 · Run 을 각각 기다리는 상한. 서버 Run 상한(140분)보다 길게 둔다 — 짧으면 서버가 끝낼 계산을 화면이 실패로 보인다 */
 const MAX_POLL_MS = 150 * 60 * 1000;
+/** 이어받은 진행이 이미 상한을 넘겼어도 조회 하나는 이만큼 기다린다 — 서버가 끝냈으면 그 결과를 낸다 */
+const MIN_POLL_REQUEST_MS = 30_000;
 const MAX_POLL_FAILURES = 3;
 /** 새 저장본이 목록에 보일 때까지 기다리는 시간과 그동안 목록을 다시 읽는 간격 */
 const REFRESH_LIMIT_MS = 20_000;
@@ -264,10 +266,11 @@ const failedAt = (step: AssumptionApplyStepKey): ApplyVerdict => ({ kind: "faile
 
 /**
  * 끝 상태가 나올 때까지 조회한다. 연속 실패 · 상한은 조회하던 단계의 실패다.
- * 상한은 조회한 뒤에 본다 — 오래 떠났다 이어받은 진행도 서버가 이미 끝냈으면 그 결과를 낸다
+ * 상한은 조회한 뒤에 본다 — 오래 떠났다 이어받은 진행도 서버가 이미 끝냈으면 그 결과를 낸다.
+ * 응답하지 않는 조회도 남은 상한에서 끊는다 — 끊지 않으면 상한을 보는 자리에 닿지 못해 running 에 멈춘다
  */
 async function poll<T>(
-  fetchOnce: () => Promise<AdapterResult<T>>,
+  fetchOnce: (signal: AbortSignal) => Promise<AdapterResult<T>>,
   judge: (data: T) => ApplyVerdict,
   step: AssumptionApplyStepKey,
   startedAt: number,
@@ -275,8 +278,10 @@ async function poll<T>(
 ): Promise<ApplyVerdict | typeof ABORTED> {
   let failures = 0;
   for (;;) {
-    const result = await abortable(fetchOnce(), signal);
-    if (result === ABORTED) return ABORTED;
+    const deadline = withDeadline(signal, Math.max(startedAt + MAX_POLL_MS - Date.now(), MIN_POLL_REQUEST_MS));
+    const result = await abortable(fetchOnce(deadline.signal), deadline.signal);
+    deadline.dispose();
+    if (result === ABORTED) return signal.aborted ? ABORTED : failedAt(step);
     if (result.ok) {
       failures = 0;
       const verdict = judge(result.data);
@@ -354,7 +359,7 @@ async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Pro
       }
       case "binding": {
         const { bindingId } = at;
-        const verdict = await poll(() => flow.adapter.getBinding(scenarioId, bindingId, ctx), verdictOfBinding, "apply", applyStartedAt, flow.signal);
+        const verdict = await poll((signal) => flow.adapter.getBinding(scenarioId, bindingId, { ...ctx, signal }), verdictOfBinding, "apply", applyStartedAt, flow.signal);
         if (verdict === ABORTED) return ABORTED;
         if (verdict.kind !== "planned") return endWith(verdict);
         const computeStartedAt = Date.now();
@@ -382,7 +387,7 @@ async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Pro
       }
       case "run": {
         const { runId, computeStartedAt } = at;
-        const verdict = await poll(() => flow.adapter.getRun(runId, ctx), verdictOfRun, "compute", computeStartedAt, flow.signal);
+        const verdict = await poll((signal) => flow.adapter.getRun(runId, { ...ctx, signal }), verdictOfRun, "compute", computeStartedAt, flow.signal);
         if (verdict === ABORTED) return ABORTED;
         if (verdict.kind !== "computed") return endWith(verdict);
         savedStateId = verdict.savedStateId;
@@ -495,6 +500,9 @@ export function useApplyAssumptions(
         if (result === ABORTED || current.signal.aborted) return;
         forget(key);
         controller.current = null;
+        // 끝까지 가지 못했어도 가정은 이미 저장됐을 수 있다(충돌이면 다른 사람이 바꿨다) — 다시 읽어 두어야
+        // 다시 누를 때 옛 revision 으로 보내 스스로 충돌을 내지 않는다. 끝까지 갔으면 새로 고침 단계가 이미 읽었다
+        if (result.outcome.kind !== "done") latest.current.assumptions.refetch();
         showState(applyStateOf(result.outcome, result.timing), result.savedStateId);
       };
       proceed(from, flow).then(settle, () => settle({ outcome: { kind: "failed", step: "apply", message: null }, timing: {}, savedStateId: null }));

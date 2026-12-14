@@ -33,7 +33,10 @@ export type AssumptionApplyState =
     }
   /** message 는 사용자에게 그대로 보여 줄 문구만 넘긴다(오류 코드 · 내부 메시지는 넘기지 않는다). 없으면 실패한 단계에 맞는 기본 문구를 보인다 */
   | { stage: "failed"; steps: AssumptionApplyStep[]; message: string | null }
-  /** 아래 넷은 앱 화면에만 있는 결과다. conflict · forbidden 은 아무것도 저장되지 않아 안내 문구만 보인다 */
+  /**
+   * 아래 넷은 앱 화면에만 있는 결과다. conflict · forbidden 은 단계 목록 없이 안내 문구만 보인다.
+   * conflict 는 가정을 저장하기 전에 난다. forbidden 은 가정을 저장한 뒤 반영 · 저장 실행 · Run 에서도 날 수 있다
+   */
   | { stage: "conflict" }
   | { stage: "forbidden" }
   /** no_changes · blocked 는 가정 반영이 끝난 뒤 저장 실행이 돌려준 결과다. steps 를 넘기면 단계 목록을 문구 위에 보인다 */
@@ -354,7 +357,8 @@ export interface ExecutePermission {
 
 /**
  * 가정 hook 이 부르는 요청. 이 티켓은 목 어댑터와 미연결 어댑터만 두고, 실제 API 어댑터는 FE-3(AOS-9766)이 더한다.
- * 함수는 reject 하지 않는다 — 전송 오류도 `{ ok: false, status: null }` 로 돌려준다. hook 은 reject 를 반영 단계의 실패로만 본다
+ * 함수는 reject 하지 않는다 — 전송 오류도 `{ ok: false, status: null }` 로 돌려준다. hook 은 reject 를 반영 단계의 실패로만 본다.
+ * ctx.signal 이 끊기면 요청을 멈춘다. 반영 · Run 조회는 hook 이 남은 상한에서 signal 을 끊고 그 단계의 실패로 본다
  */
 export interface SimulationAssumptionAdapter {
   getVariables(scenarioId: string, ctx: AdapterContext): Promise<AdapterResult<ScenarioVariableList>>;

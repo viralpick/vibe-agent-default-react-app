@@ -409,6 +409,38 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(flow.picker.refetches).toBe(0);
   });
 
+  it.each(["runFailed", "noChanges", "blocked", "bindingFailed"] as const)(
+    "%s 로 끝나면 저장한 가정을 다시 읽어, 지금 revision 으로 다시 누르면 충돌이 아니다",
+    async (outcome) => {
+      mock = createSimulationAssumptionMock({ outcome, delayMs: 0 });
+      adapter = mock;
+      const flow = await started();
+      const before = flow.hook.result.current.assumptions.revision;
+
+      run(flow, EDIT_COST);
+      await advance(10_000);
+      const after = flow.hook.result.current.assumptions.revision;
+      act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: after ?? -1 }));
+      await advance(10_000);
+
+      expect(after).not.toBe(before);
+      expect(flow.hook.result.current.apply.state.stage).not.toBe("conflict");
+    },
+  );
+
+  it("충돌로 끝나면 가정을 다시 읽어 바뀐 가정을 보인다", async () => {
+    mock = createSimulationAssumptionMock({ outcome: "conflict", delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+    const reads = requests().filter((request) => request === "getVariables").length;
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe("conflict");
+    expect(requests().filter((request) => request === "getVariables").length).toBeGreaterThan(reads);
+  });
+
   it("저장 실행이 같은 key 의 저장본을 재현하면 Run 을 조회하지 않고 새로 고쳐 끝낸다", async () => {
     mock = createSimulationAssumptionMock({ outcome: "executedReplay", delayMs: 0 });
     adapter = mock;
@@ -551,6 +583,22 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(slow.hook.result.current.apply.state.stage).toBe("done");
   });
 
+  it("Run 조회 요청이 응답하지 않아도 150분이 지나면 계산 단계 실패이고 다시 누를 수 있다", async () => {
+    let getRunCalls = 0;
+    adapter = { ...mock, getRun: (runId, ctx) => (++getRunCalls >= 2 ? new Promise(() => {}) : mock.getRun(runId, ctx)) };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(149 * 60_000, 60_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("running");
+    await advance(2 * 60_000, 10_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+    const patches = bodiesOf("updateVariables").length;
+    run(flow, EDIT_COST);
+    expect(bodiesOf("updateVariables").length).toBe(patches + 1);
+  });
+
   it("150분이 지난 이어받기 기록도 한 번은 물어, 서버가 끝냈으면 끝냄으로 보인다", async () => {
     const longAgo = Date.now() - 3 * 60 * 60_000;
     sessionStorage.setItem(
@@ -558,6 +606,24 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
       JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: longAgo, phase: "run", runId: "run-1", applyMs: 1_000, computeStartedAt: longAgo + 1_000 }),
     );
     adapter = { ...mock, getRun: (runId) => Promise.resolve({ ok: true as const, data: { runId, status: "SUCCESS" as const, savedStateId: "saved-mock-1" } }) };
+
+    const flow = renderFlow();
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply).toMatchObject({ state: { stage: "done" }, savedStateId: "saved-mock-1" });
+  });
+
+  it("150분이 지난 이어받기 기록의 조회가 조금 늦게 답해도 기다려 끝냄으로 보인다", async () => {
+    const longAgo = Date.now() - 3 * 60 * 60_000;
+    sessionStorage.setItem(
+      CHECKPOINT_KEY,
+      JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: longAgo, phase: "run", runId: "run-1", applyMs: 1_000, computeStartedAt: longAgo + 1_000 }),
+    );
+    adapter = {
+      ...mock,
+      getRun: (runId) =>
+        new Promise((resolve) => setTimeout(() => resolve({ ok: true as const, data: { runId, status: "SUCCESS" as const, savedStateId: "saved-mock-1" } }), 1_000)),
+    };
 
     const flow = renderFlow();
     await advance(10_000);

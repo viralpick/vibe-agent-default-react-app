@@ -37,6 +37,8 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 
 `refresh` 단계는 API 를 새로 부르지 않습니다. 앱이 넘긴 `picker.refetch()` 와 `assumptions.refetch()` 를 5초마다 부르고, 새 저장본 id 가 `picker.savedStates` 에 보이면 끝냅니다. 20초 안에 보이지 않으면 `failed`(refresh) 입니다.
 
+`done` 이 아닌 결과(`failed` · `conflict` · `forbidden` · `no_changes` · `blocked`)로 끝나면 hook 이 `assumptions.refetch()` 를 한 번 부릅니다. 가정 저장이 이미 성공했을 수 있어서, 다시 읽지 않으면 사용자가 다시 누를 때 옛 `revision` 으로 보내 스스로 `conflict` 를 냅니다. 앱은 끝난 뒤 따로 다시 읽지 않아도 됩니다.
+
 ## 서버 응답 → 결과 대응
 
 | 서버 응답 | 결과(`state.stage`) | 화면 |
@@ -51,7 +53,7 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 | 반영 FAILED(`VARIABLE_BINDING_UNRESOLVABLE` 포함) | `failed`(apply) | `errorMessage` 또는 기본 문구 |
 | Run FAILED(`PUBLISH_CONFLICT` 포함) | `failed`(compute) | `failureMessage` 또는 기본 문구 |
 | Run SUCCESS + `savedStateId` | 다음 단계 | 새로 고치기 → `done` |
-| 폴링 150분 초과, 조회 3번 연속 실패, 그 밖의 오류 | `failed`(그 단계) | 기본 문구 |
+| 폴링 150분 초과(응답하지 않는 조회 요청도 남은 상한에서 끊음), 조회 3번 연속 실패, 그 밖의 오류 | `failed`(그 단계) | 기본 문구 |
 
 판정 코드는 `simulationAssumption.ts` 의 `verdictOfWrite` · `verdictOfBinding` · `verdictOfSaveRun` · `verdictOfRun` 에 있습니다.
 
@@ -76,12 +78,12 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 
 - 시나리오가 정해지거나 바뀌면 첫째 모양을 한 번 보냅니다. 같은 값을 다시 보내지 않습니다.
 - 다음 경우에는 선택 없음(둘째 모양)을 한 번 보냅니다. 콘솔은 받으면 보관한 선택을 지웁니다.
-  - 선택을 비웠을 때
-  - 저장본 hook 이 사라졌을 때(시나리오를 고르지 않는 화면으로 이동)
+  - 선택을 비웠을 때(시나리오를 고른 다른 저장본 hook 이 없을 때)
+  - 저장본 hook 이 사라졌을 때(시나리오를 고르지 않는 화면으로 이동, 다른 저장본 hook 이 없을 때)
   - 페이지를 내릴 때(`pagehide`, iframe 을 다시 불러오기 직전)
-- 비교 열이 여럿이면 콘솔은 마지막으로 알린 열의 값을 보관합니다. 선택 없음은 그 열이 비거나 사라질 때만 보냅니다.
+- 비교 열이 여럿이면 콘솔은 마지막으로 알린 열의 값을 보관합니다. 그 열이 비거나 사라지면 시나리오를 고른 채 남은 열 중 가장 최근에 고른 열의 값을 대신 보냅니다. 남은 열이 없을 때만 선택 없음을 보냅니다. 페이지를 내릴 때는 남은 열과 상관없이 선택 없음입니다.
 - `enabled: false` 인 목록과 iframe 밖에서는 보내지 않습니다.
-- 시나리오를 바꿀 때는 선택 없음을 사이에 끼우지 않습니다. 선택 없음은 다음 마이크로태스크에 보내고, 같은 커밋 안에서 새 값을 알리면 취소합니다.
+- 시나리오를 바꿀 때는 선택 없음이나 남은 열의 값을 사이에 끼우지 않습니다. 둘 다 다음 마이크로태스크에 보내고, 같은 커밋 안에서 새 값을 알리면 취소합니다.
 
 대상 origin 은 기존 템플릿 → 호스트 메시지와 같은 `*` 입니다. 호스트 origin 이 환경마다 달라서이고, 콘솔이 origin 과 보낸 iframe 을 확인해 거릅니다.
 

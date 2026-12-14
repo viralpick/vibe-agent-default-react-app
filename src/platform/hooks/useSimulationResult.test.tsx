@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSimulationAggregate, useSimulationOverlay, useSimulationSavedStates, useSimulationScenarios } from "./useSimulationResult";
+import { PostMessageType, type SimulationScenarioSelectedPayload } from "@/platform/types/auth.types";
 
 const post = vi.fn();
 const get = vi.fn();
@@ -624,6 +625,15 @@ describe("고른 시나리오를 콘솔에 알린다 (AOS-9764)", () => {
 
   const NO_SELECTION = { type: "simulation.scenarioSelected", scenarioId: null, ruleSetId: null };
 
+  it("알림 본문은 선택(식별자 둘)이거나 선택 없음(둘 다 null)이다 — 한쪽만 null 인 본문은 타입 검사에서 막힌다", () => {
+    const selected: SimulationScenarioSelectedPayload = { type: PostMessageType.SIMULATION_SCENARIO_SELECTED, scenarioId: "s1", ruleSetId: "rule-set-1" };
+    const none: SimulationScenarioSelectedPayload = { type: PostMessageType.SIMULATION_SCENARIO_SELECTED, scenarioId: null, ruleSetId: null };
+    // @ts-expect-error 시나리오만 있고 Rule Set 이 없는 본문은 콘솔이 받지 않는다
+    const half: SimulationScenarioSelectedPayload = { type: PostMessageType.SIMULATION_SCENARIO_SELECTED, scenarioId: "s1", ruleSetId: null };
+
+    expect([selected, none, half]).toHaveLength(3);
+  });
+
   it("시나리오를 비우면 선택 없음을 한 번 알린다", async () => {
     embedded();
     const hook = renderHook(({ scenarioId }: { scenarioId: string | null }) => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId, refreshIntervalMs: 0 }), {
@@ -662,6 +672,36 @@ describe("고른 시나리오를 콘솔에 알린다 (AOS-9764)", () => {
     second.unmount();
     await waitFor(() => expect(sent()).toHaveLength(3));
     expect(sent()[2][0]).toEqual(NO_SELECTION);
+  });
+
+  it("마지막으로 알린 열이 사라지면 남은 열의 시나리오를 대신 알린다", async () => {
+    embedded();
+    const first = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const second = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s2", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    second.unmount();
+    await waitFor(() => expect(sent()).toHaveLength(3));
+
+    expect(sent()[2][0]).toEqual({ type: "simulation.scenarioSelected", scenarioId: "s1", ruleSetId: RULE_SET.id });
+    first.unmount();
+  });
+
+  it("마지막으로 알린 열이 선택을 비우면 남은 열 중 가장 최근에 고른 열을 알린다", async () => {
+    embedded();
+    const columns = ["s1", "s2", "s3"].map((scenarioId) =>
+      renderHook(({ id }: { id: string | null }) => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: id, refreshIntervalMs: 0 }), {
+        initialProps: { id: scenarioId as string | null },
+      }),
+    );
+    await waitFor(() => expect(sent()).toHaveLength(3));
+
+    columns[2].rerender({ id: null });
+    await waitFor(() => expect(sent()).toHaveLength(4));
+
+    expect(sent()[3][0]).toMatchObject({ scenarioId: "s2" });
+    columns.forEach((column) => column.unmount());
   });
 
   it("페이지를 내리면(iframe 을 다시 불러오기 직전) 선택 없음을 알린다", async () => {

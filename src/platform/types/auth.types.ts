@@ -42,11 +42,10 @@ export enum PostMessageType {
  * 앱 화면에서 고른 시뮬레이션 시나리오. 식별자만 싣는다 — 토큰 · 사용자 정보를 싣지 않는다.
  * scenarioId 가 null 이면 선택 없음이다(선택을 비움 · 시나리오를 고르지 않는 화면으로 이동 · 페이지를 내림) — 호스트는 보관한 선택을 지운다
  */
-export interface SimulationScenarioSelectedPayload {
-  type: PostMessageType.SIMULATION_SCENARIO_SELECTED;
-  scenarioId: string | null;
-  ruleSetId: string | null;
-}
+export type SimulationScenarioSelectedPayload = { type: PostMessageType.SIMULATION_SCENARIO_SELECTED } & (
+  | { scenarioId: string; ruleSetId: string }
+  | { scenarioId: null; ruleSetId: null }
+);
 
 /**
  * 인증 토큰 메시지 페이로드
