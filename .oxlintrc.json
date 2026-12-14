@@ -105,6 +105,7 @@
     "build",
     "trace_reports",
     ".cos",
-    "src/test"
+    "src/test",
+    "src/vendor"
   ]
 }
