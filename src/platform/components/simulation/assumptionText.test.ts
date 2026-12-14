@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatElapsed, formatMethodLine } from "./assumptionText";
+import { formatConditionLine, formatElapsed, formatMethodLine, formatTargetLine } from "./assumptionText";
 
 describe("걸린 시간 글", () => {
   it("걸린 시간은 분과 초로 쓴다", () => {
@@ -66,5 +66,30 @@ describe("방법 글 — Ask 패널과 같은 숫자 규칙", () => {
 
   it("% 조정 값 끝에 % 를 쳤으면 한 번만 쓴다", () => {
     expect(formatMethodLine("percent", "10%")).toBe("% 조정 · +10%");
+  });
+});
+
+describe("formatConditionLine — Ask 서버 카드의 조건 글과 같은 규칙", () => {
+  it("조건 단어 · 값 · 구분자를 서버와 같게 쓴다", () => {
+    expect(formatConditionLine([{ property: "카테고리", operator: "EQ", values: ["A"] }])).toBe("카테고리 같음 A");
+    expect(formatConditionLine([{ property: "지역", operator: "IN", values: ["서울", "부산"] }])).toBe("지역 중 하나 서울, 부산");
+    expect(formatConditionLine([{ property: "가격", operator: "GT", values: [1200] }])).toBe("가격 초과 1,200");
+    expect(formatConditionLine([{ property: "가격", operator: "BETWEEN", values: [10, 20] }])).toBe("가격 10~20 사이");
+    expect(
+      formatConditionLine([
+        { property: "카테고리", operator: "EQ", values: ["A"] },
+        { property: "가격", operator: "LTE", values: [1.50] },
+      ]),
+    ).toBe("카테고리 같음 A · 가격 이하 1.5");
+  });
+
+  it("조건이 없으면 전체다", () => {
+    expect(formatConditionLine([])).toBe("전체");
+  });
+});
+
+describe("formatTargetLine", () => {
+  it("오브젝트 · 속성 이름을 가운뎃점으로 잇는다", () => {
+    expect(formatTargetLine("제품", "원가")).toBe("제품 · 원가");
   });
 });

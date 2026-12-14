@@ -37,6 +37,8 @@ export const ASSUMPTION_TEXT = {
   methodPlaceholder: "방법을 고르세요",
   noCandidates: "더할 수 있는 대상이 없어요",
   failedFallback: "다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.",
+  // 숫자 대상에 숫자로 읽히지 않는 값을 적으면 요청을 보내지 않고 이 문구로 끝낸다 (AOS-9764)
+  valueNotNumber: "값을 숫자로 적어 주세요.",
   // 저장 실행 · 계산은 끝나 저장본이 생긴 뒤다. 다시 계산을 누르게 하지 않는다
   refreshFailedFallback: "계산은 끝났어요. 화면을 새로 고쳐 결과를 확인해 주세요.",
   outcome: {
@@ -106,4 +108,37 @@ export function formatMethodLine(method: AssumptionDisplayMethod, value: string)
     case "set":
       return `${name} · ${plainValue(trimmed)}`;
   }
+}
+
+/** 가정이 걸리는 대상. Ask 패널과 같이 `{오브젝트} · {속성}` 이다 */
+export function formatTargetLine(objectName: string, propertyName: string): string {
+  return `${objectName} · ${propertyName}`;
+}
+
+export type AssumptionConditionOperator = "EQ" | "IN" | "GT" | "GTE" | "LT" | "LTE" | "BETWEEN";
+
+/** 조건 하나. property 는 사람이 읽는 속성 이름(표시 이름이 없으면 API 이름)이다 */
+export interface AssumptionConditionText {
+  property: string;
+  operator: AssumptionConditionOperator;
+  values: readonly unknown[];
+}
+
+const CONDITION_WORDS: Record<Exclude<AssumptionConditionOperator, "BETWEEN">, string> = {
+  EQ: "같음",
+  IN: "중 하나",
+  GT: "초과",
+  GTE: "이상",
+  LT: "미만",
+  LTE: "이하",
+};
+
+/** Ask 패널의 조건 글(서버가 만든다)과 같은 규칙이다. 조건이 없으면 그 오브젝트 전체다 */
+export function formatConditionLine(conditions: readonly AssumptionConditionText[]): string {
+  const parts = conditions.map(({ property, operator, values }) => {
+    const texts = values.map((value) => plainValue(String(value)));
+    if (operator === "BETWEEN") return `${property} ${texts.join("~")} 사이`;
+    return `${property} ${CONDITION_WORDS[operator]} ${texts.join(", ")}`;
+  });
+  return parts.join(" · ") || "전체";
 }
