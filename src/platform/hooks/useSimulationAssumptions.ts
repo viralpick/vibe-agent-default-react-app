@@ -462,7 +462,11 @@ export interface ApplyAssumptions {
   savedStateId: string | null;
   /** state 가 failed 일 때만 있다. message 가 없으면 기본 문구다 */
   error: Error | null;
-  /** 진행 중이면 무시한다. 끝난 뒤 다시 부르면 새로 시작한다. 저장 실행이 응답 없이 끝났고 넘긴 편집이 서버 값과 같으면 그 저장 실행을 같은 key 로 이어받고, 다르면 그 저장 실행을 버리고 새로 시작한다 */
+  /**
+   * 진행 중이면 무시한다. 끝난 뒤 다시 부르면 새로 시작한다.
+   * 저장 실행이 응답 없이 끝난 뒤 다시 부르면, 넘긴 편집이 비었거나 그 실행이 보낸 편집과 같을 때 그 저장 실행을 같은 key · 이름으로 이어받는다
+   * (이때 `name` · `expectedVariableRevision` 은 쓰지 않는다). 다르면 그 저장 실행을 버리고 새로 시작한다
+   */
   run: (change: AssumptionChange, options: { name?: string | null; expectedVariableRevision: number }) => void;
 }
 

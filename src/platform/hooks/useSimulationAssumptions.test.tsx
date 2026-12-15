@@ -992,6 +992,37 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(second.hook.result.current.apply.state.stage).toBe("done");
   });
 
+  it.each([
+    ["서버 값과 같은 편집이면 같은 key 로 이어받는다", { updated: [{ variableId: "variable-cost", method: "percent", value: "5" }], created: [] } as AssumptionChange, true],
+    ["서버 값과 다른 편집이면 새 key 로 처음부터 한다", EDIT_COST, false],
+  ])("이전 빌드가 남긴 저장 실행 기록(보낸 편집 없음)이 응답 없이 끊긴 뒤 다시 누르면 화면의 가정과 견준다 — %s", async (_name, change, resumes) => {
+    sessionStorage.setItem(
+      CHECKPOINT_KEY,
+      JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: Date.now(), phase: "saving", planHash: "plan-hash-1", applyMs: 1_000, computeStartedAt: Date.now() }),
+    );
+    const sent: { idempotencyKey: string }[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const flow = renderFlow();
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("failed");
+    expect(JSON.parse(sessionStorage.getItem(CHECKPOINT_KEY) ?? "null")).toMatchObject({ unanswered: true });
+    expect(JSON.parse(sessionStorage.getItem(CHECKPOINT_KEY) ?? "null")).not.toHaveProperty("sentChange");
+
+    run(flow, change);
+    await advance(10_000);
+
+    expect(sent).toHaveLength(2);
+    expect(bodiesOf("updateVariables")).toHaveLength(resumes ? 0 : 1);
+    if (resumes) expect(sent[1].idempotencyKey).toBe("k-1");
+    else expect(sent[1].idempotencyKey).not.toBe("k-1");
+  });
+
   it("떠나서 끊긴 150분 지난 저장 실행 기록에 서버가 Run 을 새로 접수하면, Run 을 한 번 조회하고 끝나지 않았으면 계산 단계 실패다", async () => {
     const longAgo = Date.now() - 3 * 60 * 60_000;
     sessionStorage.setItem(
