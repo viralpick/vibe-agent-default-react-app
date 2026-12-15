@@ -385,7 +385,8 @@ function usePolledList(
  * iframe 안에서는 고른 시나리오를 호스트(콘솔)에 `simulation.scenarioSelected` 로 알린다(AOS-9764).
  * scenarioId 가 바뀔 때마다 한 번 보내고, 선택을 비우거나 이 hook 이 사라지거나 페이지를 내리면 선택 없음(`scenarioId: null`)을 보낸다.
  * 이 hook 을 여럿 쓰면 마지막으로 알린 hook 이 선택을 가진다 — 그 hook 이 사라지거나 비면 시나리오를 고른 채 남은 hook 중 가장 최근에 고른 선택을 알리고, 남은 hook 이 없을 때만 선택 없음이다.
- * 페이지를 내릴 때 알리려고 이 모듈은 불러올 때 window 에 `pagehide` 리스너를 하나 붙인다.
+ * 뒤로 가기 캐시(bfcache)로 되살아나면 남은 hook 중 가장 최근에 고른 선택을 다시 알린다.
+ * 페이지를 내리고 되살릴 때 알리려고 이 모듈은 불러올 때 window 에 `pagehide` · `pageshow` 리스너를 하나씩 붙인다.
  */
 export function useSimulationSavedStates(
   ruleSet: SimulationRuleSetRef,
@@ -490,11 +491,18 @@ function scheduleHandOver() {
 }
 
 // React 정리 함수는 페이지를 내릴 때 돌지 않는다. iframe 을 다시 불러오기 직전에 남은 hook 과 상관없이 선택 없음을 보내, 새 문서가 시나리오 없이 떠도 낡은 선택이 남지 않게 한다
-if (typeof window !== "undefined") window.addEventListener("pagehide", announceNoSelection);
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", announceNoSelection);
+  // 뒤로 가기 캐시(bfcache)로 되살아나면 React 는 다시 그리지 않아 알리는 effect 가 돌지 않는다 — pagehide 로 비운 선택을 남은 hook 에서 다시 알린다
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) handOverSelection();
+  });
+}
 
 /**
  * 고른 시나리오를 호스트(콘솔)에 알린다 — 콘솔 Ask 가 "이 화면의 시나리오" 를 알 수 있게 (AOS-9764).
  * 바뀔 때만 한 번 보낸다. 선택이 비거나, 이 hook 이 사라지거나, 페이지를 내리면 선택 없음(`scenarioId: null`)을 보낸다.
+ * 뒤로 가기 캐시로 되살아나면 남은 선택을 다시 보낸다.
  * 비교 열처럼 hook 이 여럿이면 마지막으로 알린 hook 이 선택을 가진다. 그 hook 이 사라지거나 비면 남은 hook 중 가장 최근에 고른 선택을 알리고,
  * 남은 hook 이 없을 때만 선택 없음을 보낸다. 호스트 origin 은 환경마다 달라(콘솔 · same-origin 프록시 · 온프렘) 다른 템플릿 메시지처럼 "*" 로 보내고,
  * 호스트가 event.source 로 이 iframe 인지 확인한다. 그래서 식별자만 싣는다

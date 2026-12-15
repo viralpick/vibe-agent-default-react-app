@@ -715,6 +715,70 @@ describe("고른 시나리오를 콘솔에 알린다 (AOS-9764)", () => {
     expect(sent()[1][0]).toEqual(NO_SELECTION);
   });
 
+  it("뒤로 가기 캐시(bfcache)로 되살아나면 남은 선택을 다시 알린다", async () => {
+    embedded();
+    const hook = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+
+    expect(sent()).toHaveLength(3);
+    expect(sent()[2]).toEqual([{ type: "simulation.scenarioSelected", scenarioId: "s1", ruleSetId: "rule-set-1" }, "*"]);
+    hook.unmount();
+  });
+
+  it("비교 열이 둘이면 되살아날 때 가장 최근에 고른 열 하나만 다시 알린다", async () => {
+    embedded();
+    const first = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const second = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s2", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+
+    expect(sent()).toHaveLength(4);
+    expect(sent()[3][0]).toMatchObject({ scenarioId: "s2" });
+    first.unmount();
+    second.unmount();
+  });
+
+  it("처음 불러온 페이지(persisted 아님)에서는 다시 알리지 않는다", async () => {
+    embedded();
+    const hook = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+
+    expect(sent()).toHaveLength(1);
+    hook.unmount();
+  });
+
+  it("되살아날 때 시나리오를 고른 hook 이 없으면 아무것도 보내지 않는다", async () => {
+    embedded();
+    const hook = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    hook.unmount();
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("iframe 밖에서는 되살아나도 알리지 않는다", async () => {
+    const postMessage = vi.spyOn(window, "postMessage");
+    const hook = renderHook(() => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", refreshIntervalMs: 0 }));
+    await act(async () => {});
+
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+
+    expect(postMessage).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
   it("숨긴 목록(enabled: false)은 알리지 않고, 보이던 목록을 숨기면 선택 없음을 알린다", async () => {
     embedded();
     const hook = renderHook(({ enabled }) => useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1", enabled, refreshIntervalMs: 0 }), {

@@ -4,6 +4,8 @@ import { ASSUMPTION_TEXT } from "@/platform/components/simulation/assumptionText
 import {
   applyStateOf,
   applySteps,
+  changeFingerprint,
+  hasAssumptionChanges,
   toAssumptionRequests,
   toSimulationAssumptionCandidates,
   toSimulationAssumptions,
@@ -75,7 +77,10 @@ function causeError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
-/** 같은 조회를 다시 읽는 동안에는 이전 상태를 그대로 두고, 실패해도 받은 값은 남긴다 (저장본 목록과 같은 규칙) */
+/**
+ * 같은 조회를 다시 읽는 동안에는 이전 상태를 그대로 둔다. 실패(응답 실패 · reject)해도 같은 조회에서 받은 값은 남기고 error 다.
+ * 403 만 값을 비우고 forbidden 이다 (저장본 목록과 같은 규칙)
+ */
 function useAdapterQuery<T>(
   key: string,
   enabled: boolean,
@@ -99,13 +104,15 @@ function useAdapterQuery<T>(
     const settle = (next: Omit<Loaded<T>, "key">) => {
       if (!controller.signal.aborted) setLoaded({ key, ...next });
     };
+    const failWith = (error: Error) =>
+      setLoaded((prev) => (controller.signal.aborted ? prev : { key, status: "error", data: prev.key === key ? prev.data : null, error }));
     loadRef.current(controller.signal)
       .then((result) => {
         if (result.ok) return settle({ status: "success", data: result.data, error: null });
         if (result.status === 403) return settle({ status: "forbidden", data: null, error: null });
-        setLoaded((prev) => (controller.signal.aborted ? prev : { key, status: "error", data: prev.key === key ? prev.data : null, error: failureError(result) }));
+        failWith(failureError(result));
       })
-      .catch((cause: unknown) => settle({ status: "error", data: null, error: causeError(cause) }));
+      .catch((cause: unknown) => failWith(causeError(cause)));
     return () => controller.abort();
   }, [key, enabled, nonce]);
 
@@ -196,13 +203,23 @@ interface CheckpointBase {
   idempotencyKey: string;
   name: string | null;
   applyStartedAt: number;
+  /** 이 흐름이 보낸 편집(`changeFingerprint`). 응답 없이 끊긴 뒤 다시 누를 때 이것과 견줘 고쳤는지 본다 — 화면의 가정은 다시 읽기 전 값일 수 있다.
+   *  이전 빌드가 남긴 기록에는 없고, 그때는 화면의 가정과 견준다 */
+  sentChange?: string;
 }
 
-/** 같은 탭에서 화면을 다시 열면 이어받을 진행 위치. 반영 접수 뒤부터 남긴다 */
+/** 같은 탭에서 화면을 다시 열면 이어받을 진행 위치. 반영 접수 뒤부터 남긴다. 응답 없이 끝난 저장 실행(`unanswered`)만은 다시 열 때 이어받지 않고 다시 누를 때 이어받는다 */
 type ApplyCheckpoint = CheckpointBase &
   (
     | { phase: "binding"; bindingId: string }
-    | { phase: "saving"; planHash: string | null; applyMs: number; computeStartedAt: number }
+    | {
+        phase: "saving";
+        planHash: string | null;
+        applyMs: number;
+        computeStartedAt: number;
+        /** 저장 실행이 응답 없이 끝나 사용자가 실패를 봤다 — 화면을 다시 열면 그 실패를 보이고, 가정을 고치지 않고 다시 누를 때만 이어받는다 */
+        unanswered?: true;
+      }
     | { phase: "run"; runId: string; applyMs: number; computeStartedAt: number }
   );
 
@@ -256,13 +273,24 @@ interface ApplyFlow {
   signal: AbortSignal;
   /** 진행 중 단계를 화면에 낸다 */
   show: (step: AssumptionApplyStepKey, timing: ApplyTiming) => void;
-  /** 저장본 목록 · 가정을 다시 읽고 새 저장본이 목록에 보이는지 본다 */
+  /** 저장본 목록을 다시 읽고 새 저장본이 목록에 보이는지 본다 */
   refresh: (savedStateId: string, signal: AbortSignal) => Promise<boolean | typeof ABORTED>;
 }
 
-type FlowResult = { outcome: ApplyOutcome; timing: ApplyTiming; savedStateId: string | null };
+type FlowResult = {
+  outcome: ApplyOutcome;
+  timing: ApplyTiming;
+  savedStateId: string | null;
+  /** 저장 실행이 응답 없이 끝났다 — 서버가 Run 을 이미 만들었을 수 있어, 다시 누르면 같은 key 로 이어받게 진행 위치를 남긴다 */
+  keepCheckpoint: boolean;
+};
 
 const failedAt = (step: AssumptionApplyStepKey): ApplyVerdict => ({ kind: "failed", step, message: null });
+
+/** 단계 시작 시각 기준 남은 상한(최소 30초)에서 끊기는 signal — 응답하지 않는 요청 하나에 running 에 멈추지 않게 */
+function requestDeadline(startedAt: number, signal: AbortSignal) {
+  return withDeadline(signal, Math.max(startedAt + MAX_POLL_MS - Date.now(), MIN_POLL_REQUEST_MS));
+}
 
 /**
  * 끝 상태가 나올 때까지 조회한다. 연속 실패 · 상한은 조회하던 단계의 실패다.
@@ -278,7 +306,7 @@ async function poll<T>(
 ): Promise<ApplyVerdict | typeof ABORTED> {
   let failures = 0;
   for (;;) {
-    const deadline = withDeadline(signal, Math.max(startedAt + MAX_POLL_MS - Date.now(), MIN_POLL_REQUEST_MS));
+    const deadline = requestDeadline(startedAt, signal);
     const result = await abortable(fetchOnce(deadline.signal), deadline.signal);
     deadline.dispose();
     if (result === ABORTED) return signal.aborted ? ABORTED : failedAt(step);
@@ -323,11 +351,11 @@ async function writeAssumptions(start: ApplyStart, flow: ApplyFlow): Promise<App
 /** 가정 저장 → 반영 → 저장 실행 → Run → 새로 고침. 반영 접수 뒤로는 진행 위치를 남겨, 화면을 다시 열면 그 위치부터 이어 간다 */
 async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Promise<FlowResult | typeof ABORTED> {
   const ctx = { tenantId: flow.tenantId, signal: flow.signal };
-  const { idempotencyKey, name, applyStartedAt, scenarioId } = from;
-  const base: CheckpointBase = { v: CHECKPOINT_VERSION, scenarioId, idempotencyKey, name, applyStartedAt };
+  const { idempotencyKey, name, applyStartedAt, scenarioId, sentChange } = from;
+  const base: CheckpointBase = { v: CHECKPOINT_VERSION, scenarioId, idempotencyKey, name, applyStartedAt, sentChange };
   const timing: ApplyTiming = {};
   let step: AssumptionApplyStepKey = "apply";
-  const end = (outcome: ApplyOutcome): FlowResult => ({ outcome, timing, savedStateId: null });
+  const end = (outcome: ApplyOutcome): FlowResult => ({ outcome, timing, savedStateId: null, keepCheckpoint: false });
   const endWith = (verdict: ApplyVerdict): FlowResult =>
     // 진행 갈래(pending · planned · accepted · computed)가 여기 오면 서버가 약속에 없는 답을 준 것이다
     end(verdict.kind === "pending" || verdict.kind === "planned" || verdict.kind === "accepted" || verdict.kind === "computed" ? { kind: "failed", step, message: null } : verdict);
@@ -371,8 +399,18 @@ async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Pro
       }
       case "saving": {
         const { planHash, applyMs, computeStartedAt } = at;
-        const saved = await abortable(flow.adapter.saveRun(scenarioId, { expectedVariablePlanHash: planHash, idempotencyKey, name }, ctx), flow.signal);
-        if (saved === ABORTED) return ABORTED;
+        const deadline = requestDeadline(computeStartedAt, flow.signal);
+        const saved = await abortable(
+          flow.adapter.saveRun(scenarioId, { expectedVariablePlanHash: planHash, idempotencyKey, name }, { ...ctx, signal: deadline.signal }),
+          deadline.signal,
+        );
+        deadline.dispose();
+        if (saved === ABORTED && flow.signal.aborted) return ABORTED;
+        // 응답을 받지 못했다(상한으로 끊김 · 전송 오류) — 서버가 받았는지 알 수 없다
+        if (saved === ABORTED || (!saved.ok && saved.status === null)) {
+          remember(flow.checkpointKey, { ...at, unanswered: true });
+          return { ...endWith(failedAt("compute")), keepCheckpoint: true };
+        }
         const verdict = verdictOfSaveRun(saved);
         if (verdict.kind === "computed") {
           savedStateId = verdict.savedStateId;
@@ -403,7 +441,7 @@ async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Pro
   if (listed === ABORTED) return ABORTED;
   if (!listed) return end({ kind: "failed", step: "refresh", message: null });
   timing.refreshMs = Date.now() - refreshStartedAt;
-  return { outcome: { kind: "done" }, timing, savedStateId };
+  return { outcome: { kind: "done" }, timing, savedStateId, keepCheckpoint: false };
 }
 
 export interface UseApplyAssumptionsOptions {
@@ -424,7 +462,11 @@ export interface ApplyAssumptions {
   savedStateId: string | null;
   /** state 가 failed 일 때만 있다. message 가 없으면 기본 문구다 */
   error: Error | null;
-  /** 진행 중이면 무시한다. 끝난 뒤 다시 부르면 새로 시작한다 */
+  /**
+   * 진행 중이면 무시한다. 끝난 뒤 다시 부르면 새로 시작한다.
+   * 저장 실행이 응답 없이 끝난 뒤 다시 부르면, 넘긴 편집이 비었거나 그 실행이 보낸 편집과 같을 때 그 저장 실행을 같은 key · 이름으로 이어받는다
+   * (이때 `name` · `expectedVariableRevision` 은 쓰지 않는다). 다르면 그 저장 실행을 버리고 새로 시작한다
+   */
   run: (change: AssumptionChange, options: { name?: string | null; expectedVariableRevision: number }) => void;
 }
 
@@ -457,12 +499,12 @@ export function useApplyAssumptions(
     latest.current = { adapter, picker, assumptions };
   });
 
-  /** 저장본 목록 · 가정을 다시 읽고, 새 저장본이 목록에 보일 때까지 기다린다. 목록이 실패 · 권한 없음이거나 20초가 지나면 false */
+  /** 저장본 목록을 다시 읽고, 새 저장본이 목록에 보일 때까지 기다린다. 목록이 실패 · 권한 없음이거나 20초가 지나면 false */
   const untilListed = useCallback(async (savedStateId: string, signal: AbortSignal): Promise<boolean | typeof ABORTED> => {
     const startedAt = Date.now();
     let nextRetryAt = startedAt;
     for (;;) {
-      const { picker: list, assumptions: variables } = latest.current;
+      const { picker: list } = latest.current;
       if (list.savedStates.some((item) => item.id === savedStateId)) return true;
       const now = Date.now();
       if (now - startedAt >= REFRESH_LIMIT_MS) return false;
@@ -470,7 +512,6 @@ export function useApplyAssumptions(
         // 처음 다시 읽기 전 상태는 이번 계산과 상관없다 — 다시 읽은 뒤에도 실패 · 권한 없음이면 끝낸다
         if (nextRetryAt > startedAt && (list.status === "error" || list.status === "forbidden")) return false;
         list.refetch();
-        variables.refetch();
         nextRetryAt += REFRESH_RETRY_MS;
       }
       await sleep(REFRESH_CHECK_MS, signal);
@@ -498,24 +539,28 @@ export function useApplyAssumptions(
       };
       const settle = (result: FlowResult | typeof ABORTED) => {
         if (result === ABORTED || current.signal.aborted) return;
-        forget(key);
+        if (!result.keepCheckpoint) forget(key);
         controller.current = null;
-        // 끝까지 가지 못했어도 가정은 이미 저장됐을 수 있다(충돌이면 다른 사람이 바꿨다) — 다시 읽어 두어야
-        // 다시 누를 때 옛 revision 으로 보내 스스로 충돌을 내지 않는다. 끝까지 갔으면 새로 고침 단계가 이미 읽었다
-        if (result.outcome.kind !== "done") latest.current.assumptions.refetch();
+        // 결과와 상관없이 가정을 다시 읽는다 — 가정은 이미 저장됐을 수 있고(충돌이면 다른 사람이 바꿨다), 새로 고침 단계는
+        // 저장본 목록만 본다. 다시 읽어 두어야 다시 누를 때 옛 revision 으로 보내 스스로 충돌을 내지 않는다
+        latest.current.assumptions.refetch();
         showState(applyStateOf(result.outcome, result.timing), result.savedStateId);
       };
-      proceed(from, flow).then(settle, () => settle({ outcome: { kind: "failed", step: "apply", message: null }, timing: {}, savedStateId: null }));
+      proceed(from, flow).then(settle, () => settle({ outcome: { kind: "failed", step: "apply", message: null }, timing: {}, savedStateId: null, keepCheckpoint: false }));
     },
     // ruleSet 은 빌드 플러그인이 추적하는 key 다. 요청은 시나리오 단위라 흐름에는 쓰지 않는다
     [key, scenarioId, tenantId, untilListed],
   );
 
-  // 시나리오를 열면 남은 진행을 이어받고, 떠나면 조회만 멈춘다(진행 위치는 남긴다)
+  // 시나리오를 열면 떠나서 끊긴 진행을 이어받고, 떠나면 조회만 멈춘다(진행 위치는 남긴다).
+  // 응답 없이 끝나 실패를 보인 저장 실행은 사용자가 다시 누를 때만 이어받는다 — 누르지 않은 요청을 보내지 않고,
+  // 떠나기 전에 본 계산 단계 실패를 그대로 보여 다시 누를 수 있게 둔다
   useEffect(() => {
     if (!key || !scenarioId) return;
     const checkpoint = recall(key, scenarioId);
-    if (checkpoint) start(checkpoint);
+    if (checkpoint?.phase === "saving" && checkpoint.unanswered === true) {
+      setView({ key, state: applyStateOf({ kind: "failed", step: "compute", message: null }, { applyMs: checkpoint.applyMs }), savedStateId: null });
+    } else if (checkpoint) start(checkpoint);
     return () => {
       controller.current?.abort();
       controller.current = null;
@@ -529,17 +574,37 @@ export function useApplyAssumptions(
     (change, { name = null, expectedVariableRevision }) => {
       if (!key || !scenarioId || controller.current) return;
       const { assumptions: current } = latest.current;
+      // 응답 없이 끊긴 저장 실행이 남아 있고 그 뒤 가정을 고치지 않았으면, 가정을 다시 저장하지 않고 같은 key 로 저장 실행부터 이어받는다.
+      // 다시 누른 것은 계산을 새로 기다리겠다는 뜻이라 상한은 지금부터 잰다 — 옛 시작 시각이면 상한을 이미 넘겨 곧바로 실패한다.
+      // 새 시각을 기록에도 남기고 응답 없음 표시는 지워, 응답 전에 떠났다 돌아오면 마운트가 같은 상한으로 이어받는다.
+      // 가정을 고쳤으면 옛 저장 실행은 버리고 고친 값으로 처음부터 한다 — 이어받으면 고친 값이 보내지지 않은 채 끝남을 보인다
+      // 고쳤는지는 그 실행이 보낸 편집과 견준다. 화면의 가정은 다시 읽기가 실패했거나 돌아오기 전이면 저장 전 값이라 같은 편집도 고친 것으로 보인다.
+      // 편집이 비어 있으면 고치지 않은 것이다 — 다시 연 화면은 편집 상태가 없고, 보낸 편집은 이미 서버 가정이다
+      const unanswered = recall(key, scenarioId);
+      const noEdits = change.updated.length === 0 && change.created.length === 0;
+      const edited =
+        !noEdits &&
+        (unanswered?.sentChange === undefined ? hasAssumptionChanges(change, current.variables) : changeFingerprint(change) !== unanswered.sentChange);
+      if (unanswered?.phase === "saving" && unanswered.unanswered === true && !edited) {
+        const resumed: ApplyCheckpoint = { ...unanswered, unanswered: undefined, computeStartedAt: Date.now() };
+        remember(key, resumed);
+        start(resumed);
+        return;
+      }
       const requests = toAssumptionRequests(change, { assumptions: current.variables, candidates: current.candidates, expectedVariableRevision });
       if (!requests.ok) {
         setView({ key, state: { stage: "failed", steps: applySteps({}), message: requests.message }, savedStateId: null });
         return;
       }
+      // 새로 시작하면 남은 기록을 바로 버린다 — 반영 접수 전에 떠났다 돌아와도 옛 저장 실행을 이어받지 않는다
+      forget(key);
       start({
         v: CHECKPOINT_VERSION,
         scenarioId,
         idempotencyKey: generateNonce(),
         name,
         applyStartedAt: Date.now(),
+        sentChange: changeFingerprint(change),
         phase: "write",
         requests,
         expectedVariableRevision,

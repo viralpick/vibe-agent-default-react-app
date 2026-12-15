@@ -30,14 +30,16 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 | `useApplyAssumptions` | `declareVariable` | `POST /simulation/scenarios/{scenarioId}/variables` | `label` · `objectType` · `property` · `operation` · `value` · `selector: []` | 성공 여부 |
 | `useApplyAssumptions` | `requestBinding` | `POST /simulation/scenarios/{scenarioId}/variables/bindings` | — | `bindingId` · `status` |
 | `useApplyAssumptions` | `getBinding` | `GET /simulation/scenarios/{scenarioId}/variables/bindings/{bindingId}` | — | `status`(PENDING · RUNNING · SUCCEEDED · FAILED), `planHash`, `errorCode`, `errorMessage` |
-| `useApplyAssumptions` | `saveRun` | `POST /simulation/scenarios/{scenarioId}/saved-states` | `expectedVariablePlanHash`(반영 응답의 `planHash`), `idempotencyKey`(`run()` 마다 새로), `name` | `status`(BLOCKED · NO_CHANGES · EXECUTED · ACCEPTED), `runId`, `outcome`, `savedState.savedStateId`, `failureMessage` |
+| `useApplyAssumptions` | `saveRun` | `POST /simulation/scenarios/{scenarioId}/saved-states` | `expectedVariablePlanHash`(반영 응답의 `planHash`), `idempotencyKey`(`run()` 마다 새로. 응답 없이 끊긴 저장 실행을 이어받을 때만 같은 key), `name` | `status`(BLOCKED · NO_CHANGES · EXECUTED · ACCEPTED), `runId`, `outcome`, `savedState.savedStateId`, `failureMessage` |
 | `useApplyAssumptions` | `getRun` | `GET /simulation/runs/{runId}` | — | `status`(QUEUED · RUNNING · SUCCESS · FAILED), `savedStateId`, `failureMessage` |
 
 어댑터 함수는 reject 하지 않고 `{ ok: true, data }` 또는 `{ ok: false, status, code, message }` 를 돌려줍니다. `status` 는 HTTP 상태(전송 오류면 `null`), `code` 는 오류 본문의 코드, `message` 는 전송 오류 글(진단용)입니다. 쓰기 흐름은 `message` 를 화면에 보이지 않고 FE-1 의 고정 문구를 씁니다. 화면에 그대로 보이는 서버 문구는 반영 응답의 `errorMessage` 와 저장 실행 · Run 응답의 `failureMessage` 뿐이고, 진단 원문(`errorDetail` · `failureDetail`)은 보이지 않습니다. 함수는 reject 하지 않습니다 — reject 하면 hook 은 어느 단계였든 반영 단계 실패로 끝내고 이어받기 기록을 지웁니다.
 
-`refresh` 단계는 API 를 새로 부르지 않습니다. 앱이 넘긴 `picker.refetch()` 와 `assumptions.refetch()` 를 5초마다 부르고, 새 저장본 id 가 `picker.savedStates` 에 보이면 끝냅니다. 20초 안에 보이지 않으면 `failed`(refresh) 입니다.
+조회 hook(`useSimulationAssumptions` · `useSimulationCanExecute`)은 다시 읽기가 실패하면(응답 실패 · reject) 같은 조회에서 받은 값을 남기고 `error` 입니다. 403 만 값을 비우고 `forbidden` 입니다. 저장본 목록과 같은 규칙입니다. `useSimulationCanExecute` 는 `success` 일 때만 버튼을 열어, 실패 뒤 남은 값으로 열리지 않습니다.
 
-`done` 이 아닌 결과(`failed` · `conflict` · `forbidden` · `no_changes` · `blocked`)로 끝나면 hook 이 `assumptions.refetch()` 를 한 번 부릅니다. 가정 저장이 이미 성공했을 수 있어서, 다시 읽지 않으면 사용자가 다시 누를 때 옛 `revision` 으로 보내 스스로 `conflict` 를 냅니다. 앱은 끝난 뒤 따로 다시 읽지 않아도 됩니다.
+`refresh` 단계는 API 를 새로 부르지 않습니다. 앱이 넘긴 `picker.refetch()` 를 5초마다 부르고, 새 저장본 id 가 `picker.savedStates` 에 보이면 끝냅니다. 20초 안에 보이지 않으면 `failed`(refresh) 입니다. 앱이 목록을 따로 다시 읽어 새 저장본이 이미 보이면 바로 끝냅니다.
+
+흐름이 끝나면 결과(`done` · `failed` · `conflict` · `forbidden` · `no_changes` · `blocked`)와 상관없이 hook 이 `assumptions.refetch()` 를 한 번 부릅니다. 가정 저장이 이미 성공했을 수 있어서, 다시 읽지 않으면 사용자가 다시 누를 때 옛 `revision` 으로 보내 스스로 `conflict` 를 냅니다. 앱은 끝난 뒤 따로 다시 읽지 않아도 됩니다. 다만 끝난 직후 이 조회 한 번이 돌아오기 전에 다시 누르면 아직 옛 `revision` 이라 `conflict` 로 보일 수 있습니다. 그때도 가정을 다시 읽으므로 한 번 더 누르면 됩니다.
 
 ## 서버 응답 → 결과 대응
 
@@ -53,7 +55,7 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 | 반영 FAILED(`VARIABLE_BINDING_UNRESOLVABLE` 포함) | `failed`(apply) | `errorMessage` 또는 기본 문구 |
 | Run FAILED(`PUBLISH_CONFLICT` 포함) | `failed`(compute) | `failureMessage` 또는 기본 문구 |
 | Run SUCCESS + `savedStateId` | 다음 단계 | 새로 고치기 → `done` |
-| 폴링 150분 초과(응답하지 않는 조회 요청도 남은 상한에서 끊음), 조회 3번 연속 실패, 그 밖의 오류 | `failed`(그 단계) | 기본 문구 |
+| 폴링 150분 초과(응답하지 않는 조회 요청 · 저장 실행 요청도 단계 시작 기준 남은 상한, 최소 30초에서 끊음), 조회 3번 연속 실패, 그 밖의 오류 | `failed`(그 단계) | 기본 문구 |
 
 판정 코드는 `simulationAssumption.ts` 의 `verdictOfWrite` · `verdictOfBinding` · `verdictOfSaveRun` · `verdictOfRun` 에 있습니다.
 
@@ -81,6 +83,7 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
   - 선택을 비웠을 때(시나리오를 고른 다른 저장본 hook 이 없을 때)
   - 저장본 hook 이 사라졌을 때(시나리오를 고르지 않는 화면으로 이동, 다른 저장본 hook 이 없을 때)
   - 페이지를 내릴 때(`pagehide`, iframe 을 다시 불러오기 직전)
+- 뒤로 가기 캐시(bfcache)로 페이지가 되살아나면(`pageshow` 의 `persisted`) 시나리오를 고른 채 남은 열 중 가장 최근에 고른 열의 값을 한 번 다시 보냅니다. 페이지를 내릴 때 보낸 선택 없음을 되돌리기 위해서입니다. 남은 열이 없으면 보내지 않습니다.
 - 비교 열이 여럿이면 콘솔은 마지막으로 알린 열의 값을 보관합니다. 그 열이 비거나 사라지면 시나리오를 고른 채 남은 열 중 가장 최근에 고른 열의 값을 대신 보냅니다. 남은 열이 없을 때만 선택 없음을 보냅니다. 페이지를 내릴 때는 남은 열과 상관없이 선택 없음입니다.
 - `enabled: false` 인 목록과 iframe 밖에서는 보내지 않습니다.
 - 시나리오를 바꿀 때는 선택 없음이나 남은 열의 값을 사이에 끼우지 않습니다. 둘 다 다음 마이크로태스크에 보내고, 같은 커밋 안에서 새 값을 알리면 취소합니다.
@@ -91,13 +94,15 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 
 `run()` 이 반영 접수 뒤 단계에 들어가면 `sessionStorage` 의 `aos:simulation-apply:{tenantId}:{scenarioId}` 에 진행 상태(`bindingId` · `planHash` · `runId` · `idempotencyKey` 등)를 둡니다. 같은 탭에서 다시 마운트되면 그 단계의 조회부터 이어가고, 끝나면 지웁니다. 저장소를 쓸 수 없는 환경에서는 이어받지 않을 뿐 흐름은 그대로입니다.
 
+저장 실행이 응답 없이 끝나면(상한으로 끊김 · 전송 오류 `status: null`) 계산 단계 실패로 보이되 진행 상태를 지우지 않습니다. 서버가 요청을 받아 Run 을 만들었을 수 있어서입니다. 그 뒤 `run()` 을 다시 부를 때 넘긴 편집이 그 실행이 보낸 편집과 같으면(가정을 고치지 않았으면) 이름을 쓰지 않고, 남은 상태의 `idempotencyKey` · `planHash` · 이름으로 저장 실행부터 다시 보냅니다. 계산 상한은 다시 부른 때부터 잽니다. 넘긴 편집이 다르면 남은 상태를 버리고 새 key 로 가정 저장부터 다시 시작합니다. 이어받으면 고친 값이 보내지지 않은 채 끝남을 보이기 때문입니다. 보낸 편집은 진행 상태에 함께 남깁니다(`sentChange`). 화면의 가정은 다시 읽기가 실패했거나 돌아오기 전이면 저장 전 값이라, 그것과 견주면 같은 편집도 고친 것으로 보이기 때문입니다. 이 필드가 없는 이전 빌드의 상태는 마지막으로 읽은 가정(`assumptions.variables`)과 견줍니다. 응답 없음 표시(`unanswered`)와 `sentChange` 는 버전 1 기록에 더한 선택 필드라, 이전 빌드로 되돌리면 그 빌드는 이 표시를 몰라 같은 탭에서 화면을 열 때 그 저장 실행을 같은 key 로 한 번 이어받습니다(누르지 않아도 보냄). 같은 key 라 서버는 같은 Run 으로 모읍니다. 넘긴 편집이 비어 있으면(고친 가정 · 더한 가정 없음) 고치지 않은 것으로 봅니다. 다시 연 화면은 편집 상태가 없고, 보낸 편집은 이미 서버 가정이기 때문입니다. 새로 시작하면 남은 상태는 그 자리에서 지웁니다. 이 상태는 다시 마운트될 때 이어받지 않습니다. 사용자는 이미 실패를 봤으므로 누르지 않은 요청을 보내지 않고, 화면은 떠나기 전과 같은 계산 단계 실패(`failed`)로 열어 다시 누를 수 있게 둡니다. 다시 부른 `run()` 이 응답을 받기 전에 화면을 떠났다면, 돌아올 때는 다른 진행처럼 이어받습니다. 서버가 답한 실패(403 · 500 · 무변경 · 차단 · 실행 실패)는 지금처럼 상태를 지우고, 다음 `run()` 은 새 key 로 처음부터 시작합니다.
+
 ## BE 계약 — 어댑터가 지킬 것
 
 - 변수의 대상(`objectType` · `property`)은 PATCH 로 바꿀 수 없습니다. 다른 칼럼이면 POST 로 새로 선언합니다.
 - PATCH 는 일괄입니다. 하나라도 실패하면 아무것도 바뀌지 않습니다. `expectedVariableRevision` 이 다르면 409 입니다.
 - 새 선언(POST)에는 revision 전제가 없습니다. 그래서 고친 가정 없이 새 가정만 더할 때는 먼저 GET 으로 revision 을 대조합니다(Ask 서버와 같은 방식).
 - 저장 실행의 200 은 접수가 아닙니다. 판정은 HTTP 상태가 아니라 응답의 `status` 로 합니다. 200 `EXECUTED` 는 같은 key 로 이미 끝난 결과이고, 계산 실패도 여기로 옵니다.
-- 저장 실행에는 반영 응답의 `planHash` 를 `expectedVariablePlanHash` 로, `run()` 마다 새로 만든 `idempotencyKey` 를 싣습니다. 이어받기는 같은 key 를 다시 보내 같은 Run 을 받습니다.
+- 저장 실행에는 반영 응답의 `planHash` 를 `expectedVariablePlanHash` 로, `run()` 마다 새로 만든 `idempotencyKey` 를 싣습니다. 이어받기(떠났다 다시 마운트 · 응답 없이 끊긴 저장 실행 뒤 `run()`)는 같은 key 를 다시 보내 같은 Run 을 받습니다.
 - 완료는 Run `SUCCESS` + `savedStateId` 로만 판단합니다. Run 은 계산이 끝나도 공개가 남아 있으면 `RUNNING` 이고, 공개 충돌은 `FAILED` + `PUBLISH_CONFLICT` 입니다.
 
 ## FE-3 에서 확인할 것

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   applyStateOf,
+  changeFingerprint,
+  hasAssumptionChanges,
   toAssumptionRequests,
   verdictOfBinding,
   verdictOfRun,
@@ -178,6 +180,38 @@ describe("toAssumptionRequests — 편집 값을 요청 본문으로", () => {
     expect(toAssumptionRequests({ updated: [{ variableId: "v2", method: "percent", value: "1" }], created: [] }, context)).toEqual({ ok: false, message: null });
     expect(toAssumptionRequests({ updated: [{ variableId: "nope", method: "set", value: "1" }], created: [] }, context)).toEqual({ ok: false, message: null });
     expect(toAssumptionRequests({ updated: [], created: [{ candidateId: "nope", method: "set", value: "1" }] }, context)).toEqual({ ok: false, message: null });
+  });
+});
+
+describe("hasAssumptionChanges — 서버 값과 다른 편집이 있는가", () => {
+  const assumptions = toSimulationAssumptions([variable({ id: "v1", operation: "PERCENT_CHANGE", value: 10 })], CATALOG);
+
+  it.each([
+    ["같은 방법 · 같은 값", { updated: [{ variableId: "v1", method: "percent" as const, value: "10%" }], created: [] }, false],
+    ["편집이 없음", { updated: [], created: [] }, false],
+    ["값이 다름", { updated: [{ variableId: "v1", method: "percent" as const, value: "20" }], created: [] }, true],
+    ["방법이 다름", { updated: [{ variableId: "v1", method: "set" as const, value: "10" }], created: [] }, true],
+    ["모르는 가정", { updated: [{ variableId: "v9", method: "percent" as const, value: "10" }], created: [] }, true],
+    ["더한 가정", { updated: [], created: [{ candidateId: "product/cost", method: "set" as const, value: "1" }] }, true],
+  ])("%s → %s", (_name, change, expected) => {
+    expect(hasAssumptionChanges(change, assumptions)).toBe(expected);
+  });
+
+  it.each([
+    ["참/거짓 값을 서버가 참/거짓으로 돌려줌", variable({ id: "b1", property: "active", operation: "SET", valueKind: "BOOLEAN", value: true }), "set" as const, "true", false],
+    ["참/거짓 값이 다름", variable({ id: "b1", property: "active", operation: "SET", valueKind: "BOOLEAN", value: true }), "set" as const, "false", true],
+    ["숫자 값을 서버가 글자로 돌려줌", variable({ id: "d1", operation: "SET", value: "10.50" }), "set" as const, "10.5", false],
+  ])("값 종류가 달라도 같은 값이면 같다고 본다: %s → %s", (_name, declaration, method, value, expected) => {
+    const declared = [{ id: declaration.id, declaration }] as unknown as Parameters<typeof hasAssumptionChanges>[1];
+    expect(hasAssumptionChanges({ updated: [{ variableId: declaration.id, method, value }], created: [] }, declared)).toBe(expected);
+  });
+});
+
+describe("changeFingerprint — 보낸 편집을 견줄 글자", () => {
+  it("같은 뜻의 입력은 같은 글자, 값이 다르면 다른 글자다", () => {
+    const of = (value: string) => changeFingerprint({ updated: [{ variableId: "v1", method: "percent", value }], created: [] });
+    expect(of(" 10% ")).toBe(of("10"));
+    expect(of("20")).not.toBe(of("10"));
   });
 });
 
