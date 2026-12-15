@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { simulationAssumptionAdapter } from "@/platform/api/simulationAssumptionMock";
+import { useApiClient } from "@/platform/api/api.client";
+import { simulationAssumptionAdapter } from "@/platform/api/simulationAssumptionApi";
 import { ASSUMPTION_TEXT } from "@/platform/components/simulation/assumptionText";
 import {
   applyStateOf,
@@ -35,7 +36,7 @@ import type { SimulationResultStatus, SimulationRuleSetRef, SimulationSavedState
 // 앱 화면에서 시나리오의 가정을 읽고, 고쳐서 다시 계산하는 hook (AOS-9764).
 //
 // 첫 인자는 `SIMULATION_RULE_SETS.<key>` 만 — 빌드 플러그인(aos-dataflow)이 그 key 로 Rule Set 을 추적한다.
-// 요청은 `simulationAssumptionAdapter()` 가 고른 요청부로 보낸다. 조회 hook 은 reject 하지 않고, 403 은 error 가 아니라 forbidden 이다.
+// 요청은 `simulationAssumptionAdapter(apiClient)` 가 고른 요청부(로컬 더미 모드면 목, 그 밖에는 실제 API)로 보낸다. 조회 hook 은 reject 하지 않고, 403 은 error 가 아니라 forbidden 이다.
 
 export interface UseSimulationAssumptionsOptions {
   /** `[Tenant Context]` 의 tenant_id */
@@ -131,7 +132,7 @@ export function useSimulationAssumptions(
   ruleSet: SimulationRuleSetRef,
   { tenantId, scenarioId }: UseSimulationAssumptionsOptions,
 ): SimulationAssumptionList {
-  const adapter = simulationAssumptionAdapter();
+  const adapter = simulationAssumptionAdapter(useApiClient());
   const enabled = typeof scenarioId === "string" && scenarioId !== "";
   const key = `${tenantId}|${ruleSet?.id}|${scenarioId ?? ""}`;
   const query = useAdapterQuery<{ list: ScenarioVariableList; catalog: VariableCandidateCatalog }>(key, enabled, async (signal) => {
@@ -171,7 +172,7 @@ export interface SimulationCanExecute {
  * 화면 잠금용이다. 최종 판정은 서버(쓰기 요청의 403)가 한다
  */
 export function useSimulationCanExecute({ tenantId }: { tenantId: string }): SimulationCanExecute {
-  const adapter = simulationAssumptionAdapter();
+  const adapter = simulationAssumptionAdapter(useApiClient());
   const query = useAdapterQuery(tenantId, true, (signal) => adapter.canExecute({ tenantId, signal }));
   return {
     canExecute: query.status === "success" && query.data?.allowed === true && query.data.scope === "ALL",
@@ -489,7 +490,7 @@ export function useApplyAssumptions(
   ruleSet: SimulationRuleSetRef,
   { tenantId, scenarioId, picker, assumptions }: UseApplyAssumptionsOptions,
 ): ApplyAssumptions {
-  const adapter = simulationAssumptionAdapter();
+  const adapter = simulationAssumptionAdapter(useApiClient());
   const key = scenarioId ? checkpointKey(tenantId, scenarioId) : null;
   const [view, setView] = useState<ApplyView>({ key: null, state: IDLE_STATE, savedStateId: null });
   const controller = useRef<AbortController | null>(null);

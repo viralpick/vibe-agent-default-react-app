@@ -1,18 +1,16 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import axios, { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  createSimulationAssumptionMock,
-  UNBOUND_SIMULATION_ASSUMPTION_ADAPTER,
-  type SimulationAssumptionMock,
-} from "@/platform/api/simulationAssumptionMock";
+import { createSimulationAssumptionApi } from "@/platform/api/simulationAssumptionApi";
+import { createSimulationAssumptionMock, type SimulationAssumptionMock } from "@/platform/api/simulationAssumptionMock";
 import type { AssumptionChange, AdapterResult, SimulationAssumptionAdapter } from "@/platform/lib/simulationAssumption";
 import { useApplyAssumptions, useSimulationAssumptions, useSimulationCanExecute } from "./useSimulationAssumptions";
 import type { SimulationResultStatus, SimulationSavedStateSummary } from "./useSimulationResult";
 
 let adapter: SimulationAssumptionAdapter;
-vi.mock("@/platform/api/simulationAssumptionMock", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/platform/api/simulationAssumptionMock")>()),
+vi.mock("@/platform/api/simulationAssumptionApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/api/simulationAssumptionApi")>()),
   simulationAssumptionAdapter: () => adapter,
 }));
 
@@ -21,6 +19,20 @@ const RULE_SET = { id: "rule-set-1" };
 function failure(status: number | null): AdapterResult<never> {
   return { ok: false, status, code: null, message: "Request failed" };
 }
+
+/** 모든 요청이 전송 실패(상태 없음)로 끝나는 요청부 — 서버에 닿지 못한 화면 */
+const unreachable = () => Promise.resolve(failure(null));
+const UNREACHABLE_ADAPTER: SimulationAssumptionAdapter = {
+  getVariables: unreachable,
+  getCandidates: unreachable,
+  updateVariables: unreachable,
+  declareVariable: unreachable,
+  requestBinding: unreachable,
+  getBinding: unreachable,
+  saveRun: unreachable,
+  getRun: unreachable,
+  canExecute: unreachable,
+};
 
 let mock: SimulationAssumptionMock;
 
@@ -144,8 +156,8 @@ describe("useSimulationAssumptions — 시나리오의 가정과 더할 수 있�
     expect(hook.result.current).toMatchObject({ variables: [], revision: null });
   });
 
-  it("연결되지 않은 요청부면 서버를 부르지 않고 error 다", async () => {
-    adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
+  it("서버에 닿지 못하면 error 다", async () => {
+    adapter = UNREACHABLE_ADAPTER;
     const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
@@ -174,8 +186,8 @@ describe("useSimulationCanExecute — 다시 계산 버튼을 열지", () => {
     expect(hook.result.current.canExecute).toBe(false);
   });
 
-  it("연결되지 않은 요청부면 잠근다", async () => {
-    adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
+  it("서버에 닿지 못하면 잠근다", async () => {
+    adapter = UNREACHABLE_ADAPTER;
     const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
 
     await waitFor(() => expect(hook.result.current.status).toBe("error"));
@@ -1280,8 +1292,8 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(mock.calls).toEqual([]);
   });
 
-  it("연결되지 않은 요청부면 서버를 부르지 않고 안내 없는 실패로 끝난다", async () => {
-    adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
+  it("서버에 닿지 못하면 안내 없는 실패로 끝난다", async () => {
+    adapter = UNREACHABLE_ADAPTER;
     const flow = renderFlow();
     await advance(0);
 
@@ -1290,5 +1302,93 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
 
     expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", message: null });
     expect(flow.hook.result.current.apply.error?.message).toBe("다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.");
+  });
+});
+
+describe("useApplyAssumptions — 실제 API 요청부로 서버와 주고받는다", () => {
+  interface Sent {
+    method: string;
+    url: string;
+    tenantId: unknown;
+    body: unknown;
+  }
+
+  /** 서버가 답하는 순서대로 axios 응답을 만든다. 가정 · 후보 조회는 목 어댑터의 데이터를 그대로 돌려준다 */
+  function fakeServer(answer: (method: string, url: string, count: number) => { status: number; data: unknown } | undefined) {
+    const sent: Sent[] = [];
+    const counts = new Map<string, number>();
+    const client = axios.create({
+      adapter: async (config: InternalAxiosRequestConfig) => {
+        const method = (config.method ?? "").toUpperCase();
+        const url = config.url ?? "";
+        sent.push({ method, url, tenantId: config.headers?.["X-Tenant-Id"], body: typeof config.data === "string" ? JSON.parse(config.data) : null });
+        const count = (counts.get(`${method} ${url}`) ?? 0) + 1;
+        counts.set(`${method} ${url}`, count);
+        const ctx = { tenantId: "7", signal: new AbortController().signal };
+        let reply = answer(method, url, count);
+        if (!reply && method === "GET" && url.endsWith("/variables")) reply = envelope(await mock.getVariables("s1", ctx));
+        if (!reply && method === "GET" && url.endsWith("/variable-candidates")) reply = envelope(await mock.getCandidates("s1", ctx));
+        if (!reply) throw new Error(`unexpected request ${method} ${url}`);
+        const response: AxiosResponse = { data: reply.data, status: reply.status, statusText: "", headers: {}, config };
+        if (reply.status >= 200 && reply.status < 300) return response;
+        throw new AxiosError(`Request failed with status code ${reply.status}`, AxiosError.ERR_BAD_RESPONSE, config, null, response);
+      },
+    });
+    return { client, sent };
+  }
+
+  function envelope(result: AdapterResult<unknown>) {
+    if (!result.ok) throw new Error("mock data unavailable");
+    return { status: 200, data: { meta: { code: "Success", message: "" }, data: result.data } };
+  }
+
+  const success = (data: unknown, status = 200) => ({ status, data: { meta: { code: "Success", message: "" }, data } });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("가정 저장부터 새 저장본이 목록에 보일 때까지 끝내고, 반영의 planHash 로 저장 실행한다", async () => {
+    const server = fakeServer((method, url, count) => {
+      if (method === "PATCH" && url === "/simulation/scenarios/s1/variables") return success({ scenarioId: "s1", variableRevision: 4, variables: [] });
+      if (method === "POST" && url === "/simulation/scenarios/s1/variables/bindings") return success({ bindingId: "b1", status: "PENDING" });
+      if (method === "GET" && url === "/simulation/scenarios/s1/variables/bindings/b1")
+        return success(count === 1 ? { bindingId: "b1", status: "RUNNING", planHash: null } : { bindingId: "b1", status: "SUCCEEDED", planHash: "plan-real-1" });
+      if (method === "POST" && url === "/simulation/scenarios/s1/saved-states") return success({ status: "ACCEPTED", runId: "r1" }, 202);
+      if (method === "GET" && url === "/simulation/runs/r1")
+        return success(count === 1 ? { runId: "r1", status: "QUEUED" } : { runId: "r1", status: "SUCCESS", savedStateId: "saved-real-1" });
+      return undefined;
+    });
+    adapter = createSimulationAssumptionApi(server.client);
+    const flow = renderFlow();
+    flow.picker.listed = ["saved-real-1"];
+    await advance(0);
+    expect(flow.hook.result.current.assumptions.status).toBe("success");
+
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: "가격 +10%", expectedVariableRevision: 3 }));
+    await advance(20_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "done" });
+    expect(flow.hook.result.current.apply.savedStateId).toBe("saved-real-1");
+    const saveRun = server.sent.find((request) => request.url === "/simulation/scenarios/s1/saved-states");
+    expect(saveRun?.body).toEqual({ expectedVariablePlanHash: "plan-real-1", idempotencyKey: expect.any(String), name: "가격 +10%" });
+    expect(server.sent.every((request) => request.tenantId === "7")).toBe(true);
+  });
+
+  it("가정 저장이 403 이면 서버 문구가 있어도 고정 문구의 forbidden 이다", async () => {
+    const server = fakeServer((method) =>
+      method === "PATCH"
+        ? { status: 403, data: { meta: { code: "AccessDenied", message: "이 시나리오를 바꾸거나 다시 계산할 권한이 없습니다." }, data: null } }
+        : undefined,
+    );
+    adapter = createSimulationAssumptionApi(server.client);
+    const flow = renderFlow();
+    await advance(0);
+
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: 3 }));
+    await advance(1_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "forbidden" });
+    expect(server.sent.map((request) => request.method)).not.toContain("POST");
   });
 });

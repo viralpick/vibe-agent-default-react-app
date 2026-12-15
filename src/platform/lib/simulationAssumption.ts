@@ -111,6 +111,8 @@ export interface SimulationAssumptionCandidate {
   label: string;
   objectType: string;
   property: string;
+  /** 값 칸을 요청 값으로 읽는 기준. 카탈로그가 모르면 null 이고 글자 그대로 보낸다 */
+  valueKind: SimulationValueKind | null;
   methods: readonly AssumptionMethod[];
 }
 
@@ -175,6 +177,7 @@ export function toSimulationAssumptionCandidates(catalog: VariableCandidateCatal
         label: formatTargetLine(names.object(object.objectType), names.property(object.objectType, property.name)),
         objectType: object.objectType,
         property: property.name,
+        valueKind: property.valueKind,
         methods: property.valueKind === "DECIMAL" ? NUMBER_METHODS : SET_ONLY,
       })),
   );
@@ -218,13 +221,21 @@ export type AssumptionRequests =
 const OPERATION: Record<AssumptionMethod, ScenarioVariableOperation> = { percent: "PERCENT_CHANGE", set: "SET" };
 const NUMBER_TEXT = /^[+-]?\d+(\.\d+)?$/;
 const NOT_NUMBER = Symbol("not-number");
+const NOT_BOOLEAN = Symbol("not-boolean");
+const BOOLEAN_TEXT: Record<string, boolean> = { true: true, false: false };
 
-/** 숫자 대상은 숫자로 읽고(% 조정 칸의 끝 % 는 뗀다), 그 밖은 글자 그대로 보낸다 */
-function requestValue(text: string, method: AssumptionMethod, isNumber: boolean): unknown {
+/**
+ * 값 칸의 글자를 대상의 값 종류로 읽는다. 서버는 값을 암묵 변환하지 않아 BOOLEAN 대상에 글자 "false" 를 보내면 400 이다 (AOS-9766).
+ * 숫자는 숫자로(% 조정 칸의 끝 % 는 뗀다), 참 · 거짓은 대소문자 없이 true · false 로, 그 밖(글자 · 날짜시각 ISO 글)은 글자 그대로 보낸다
+ */
+function requestValue(text: string, method: AssumptionMethod, valueKind: SimulationValueKind | null): unknown {
   const trimmed = text.trim();
-  if (!isNumber) return trimmed;
-  const numberText = method === "percent" ? trimmed.replace(/%$/, "") : trimmed;
-  return NUMBER_TEXT.test(numberText) ? Number(numberText) : NOT_NUMBER;
+  if (valueKind === "DECIMAL") {
+    const numberText = method === "percent" ? trimmed.replace(/%$/, "") : trimmed;
+    return NUMBER_TEXT.test(numberText) ? Number(numberText) : NOT_NUMBER;
+  }
+  if (valueKind === "BOOLEAN") return BOOLEAN_TEXT[trimmed.toLowerCase()] ?? NOT_BOOLEAN;
+  return trimmed;
 }
 
 /** 서버 값과 다른 방법 · 값이 하나라도 있는가. 값은 요청 본문과 같은 규칙(대상의 값 종류)으로 읽어 서버 값과 견준다 */
@@ -233,7 +244,7 @@ export function hasAssumptionChanges(change: AssumptionChange, assumptions: read
   return change.updated.some((edit) => {
     const declaration = assumptions.find((assumption) => assumption.id === edit.variableId)?.declaration;
     if (!declaration) return true;
-    return OPERATION[edit.method] !== declaration.operation || !sameValue(requestValue(edit.value, edit.method, declaration.valueKind === "DECIMAL"), declaration.value);
+    return OPERATION[edit.method] !== declaration.operation || !sameValue(requestValue(edit.value, edit.method, declaration.valueKind), declaration.value);
   });
 }
 
@@ -246,14 +257,24 @@ export function changeFingerprint(change: AssumptionChange): string {
   });
 }
 
-// 서버는 같은 값을 다른 모양으로 돌려줄 수 있다(참/거짓을 true 로, 숫자를 "10.50" 으로) — 요청 값의 모양에 맞춰 견준다
+// 서버는 같은 값을 다른 모양으로 돌려줄 수 있다(참/거짓을 "true" 로, 숫자를 "10.50" 으로) — 요청 값의 모양에 맞춰 견준다
 function sameValue(requested: unknown, server: unknown): boolean {
   if (typeof requested === "number") return Number(server) === requested;
+  if (typeof requested === "boolean") return String(server).toLowerCase() === String(requested);
   return typeof requested === "string" && String(server) === requested;
 }
 
 const UNSUPPORTED: AssumptionRequests = { ok: false, message: null };
 const VALUE_NOT_NUMBER: AssumptionRequests = { ok: false, message: ASSUMPTION_TEXT.valueNotNumber };
+const VALUE_NOT_BOOLEAN: AssumptionRequests = { ok: false, message: ASSUMPTION_TEXT.valueNotBoolean };
+
+/** 값을 읽지 못했으면 화면에 보일 값 오류를, 읽었으면 null */
+function valueError(value: unknown): AssumptionRequests | null {
+  if (value === NOT_NUMBER) return VALUE_NOT_NUMBER;
+  if (value === NOT_BOOLEAN) return VALUE_NOT_BOOLEAN;
+  return null;
+}
+
 
 /**
  * 고친 가정은 방법 · 값만 바꾸고 이름 · 대상 · 조건 · 범위 힌트 · 유형은 서버 값 그대로 보낸다.
@@ -272,8 +293,9 @@ export function toAssumptionRequests(
     const assumption = context.assumptions.find((item) => item.id === edit.variableId);
     if (!assumption || !assumption.methods.includes(edit.method)) return UNSUPPORTED;
     const { declaration } = assumption;
-    const value = requestValue(edit.value, edit.method, declaration.valueKind === "DECIMAL");
-    if (value === NOT_NUMBER) return VALUE_NOT_NUMBER;
+    const value = requestValue(edit.value, edit.method, declaration.valueKind);
+    const invalid = valueError(value);
+    if (invalid) return invalid;
     updates.push({
       variableId: declaration.id,
       label: declaration.label,
@@ -293,10 +315,9 @@ export function toAssumptionRequests(
   for (const added of change.created) {
     const candidate = context.candidates.find((item) => item.id === added.candidateId);
     if (!candidate || !candidate.methods.includes(added.method)) return UNSUPPORTED;
-    // 후보는 숫자 칸일 때만 % 조정을 고를 수 있다
-    const isNumberTarget = candidate.methods.includes("percent");
-    const value = requestValue(added.value, added.method, isNumberTarget);
-    if (value === NOT_NUMBER) return VALUE_NOT_NUMBER;
+    const value = requestValue(added.value, added.method, candidate.valueKind);
+    const invalid = valueError(value);
+    if (invalid) return invalid;
     declarations.push({
       label: candidate.label,
       objectType: candidate.objectType,
@@ -381,7 +402,7 @@ export interface ExecutePermission {
 }
 
 /**
- * 가정 hook 이 부르는 요청. 이 티켓은 목 어댑터와 미연결 어댑터만 두고, 실제 API 어댑터는 FE-3(AOS-9766)이 더한다.
+ * 가정 hook 이 부르는 요청. 실제 API 어댑터와 로컬 더미 모드의 목 어댑터가 이 모양을 따른다.
  * 함수는 reject 하지 않는다 — 전송 오류도 `{ ok: false, status: null }` 로 돌려준다. 다시 계산 흐름은 reject 를 반영 단계의 실패로 보고, 조회 hook 은 받은 값을 남긴 error 로 본다.
  * ctx.signal 이 끊기면 요청을 멈춘다. 반영 · Run 조회와 저장 실행은 hook 이 남은 상한에서 signal 을 끊고 그 단계의 실패로 본다
  */
