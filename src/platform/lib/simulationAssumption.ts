@@ -227,6 +227,16 @@ function requestValue(text: string, method: AssumptionMethod, isNumber: boolean)
   return NUMBER_TEXT.test(numberText) ? Number(numberText) : NOT_NUMBER;
 }
 
+/** 서버 값과 다른 방법 · 값이 하나라도 있는가. 값은 요청 본문과 같은 규칙(대상의 값 종류)으로 읽어 서버 값과 견준다 */
+export function hasAssumptionChanges(change: AssumptionChange, assumptions: readonly SimulationAssumption[]): boolean {
+  if (change.created.length > 0) return true;
+  return change.updated.some((edit) => {
+    const declaration = assumptions.find((assumption) => assumption.id === edit.variableId)?.declaration;
+    if (!declaration) return true;
+    return OPERATION[edit.method] !== declaration.operation || requestValue(edit.value, edit.method, declaration.valueKind === "DECIMAL") !== declaration.value;
+  });
+}
+
 const UNSUPPORTED: AssumptionRequests = { ok: false, message: null };
 const VALUE_NOT_NUMBER: AssumptionRequests = { ok: false, message: ASSUMPTION_TEXT.valueNotNumber };
 
@@ -357,8 +367,8 @@ export interface ExecutePermission {
 
 /**
  * 가정 hook 이 부르는 요청. 이 티켓은 목 어댑터와 미연결 어댑터만 두고, 실제 API 어댑터는 FE-3(AOS-9766)이 더한다.
- * 함수는 reject 하지 않는다 — 전송 오류도 `{ ok: false, status: null }` 로 돌려준다. hook 은 reject 를 반영 단계의 실패로만 본다.
- * ctx.signal 이 끊기면 요청을 멈춘다. 반영 · Run 조회는 hook 이 남은 상한에서 signal 을 끊고 그 단계의 실패로 본다
+ * 함수는 reject 하지 않는다 — 전송 오류도 `{ ok: false, status: null }` 로 돌려준다. 다시 계산 흐름은 reject 를 반영 단계의 실패로 보고, 조회 hook 은 받은 값을 남긴 error 로 본다.
+ * ctx.signal 이 끊기면 요청을 멈춘다. 반영 · Run 조회와 저장 실행은 hook 이 남은 상한에서 signal 을 끊고 그 단계의 실패로 본다
  */
 export interface SimulationAssumptionAdapter {
   getVariables(scenarioId: string, ctx: AdapterContext): Promise<AdapterResult<ScenarioVariableList>>;

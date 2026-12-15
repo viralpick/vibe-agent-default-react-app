@@ -112,6 +112,38 @@ describe("useSimulationAssumptions — 시나리오의 가정과 더할 수 있�
     expect(mock.calls.at(-2)).toEqual({ request: "getVariables", tenantId: "7", scenarioId: "s1" });
   });
 
+  it("받은 뒤 다시 읽기가 reject 되면 받은 가정을 남기고 error 다", async () => {
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+
+    adapter = { ...mock, getVariables: () => Promise.reject(new Error("adapter broke its contract")) };
+    act(() => hook.result.current.refetch());
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+
+    expect(hook.result.current.variables).toHaveLength(2);
+    expect(hook.result.current.revision).toBe(3);
+    expect(hook.result.current.error?.message).toBe("adapter broke its contract");
+  });
+
+  it("받은 뒤 다시 읽기가 403 이면 받은 가정을 비우고 forbidden 이다", async () => {
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+
+    adapter = { ...mock, getVariables: () => Promise.resolve(failure(403)) };
+    act(() => hook.result.current.refetch());
+    await waitFor(() => expect(hook.result.current.status).toBe("forbidden"));
+
+    expect(hook.result.current).toMatchObject({ variables: [], revision: null, isForbidden: true });
+  });
+
+  it("처음 읽기가 reject 되면 값 없이 error 다", async () => {
+    adapter = { ...mock, getVariables: () => Promise.reject(new Error("adapter broke its contract")) };
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+    expect(hook.result.current).toMatchObject({ variables: [], revision: null });
+  });
+
   it("연결되지 않은 요청부면 서버를 부르지 않고 error 다", async () => {
     adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
     const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
@@ -150,6 +182,17 @@ describe("useSimulationCanExecute — 다시 계산 버튼을 열지", () => {
     expect(hook.result.current.canExecute).toBe(false);
   });
 
+  it("받은 뒤 확인이 reject 되면 받은 권한이 남아도 잠근다", async () => {
+    const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
+    await waitFor(() => expect(hook.result.current.canExecute).toBe(true));
+
+    adapter = { ...mock, canExecute: () => Promise.reject(new Error("adapter broke its contract")) };
+    act(() => hook.result.current.refetch());
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+
+    expect(hook.result.current.canExecute).toBe(false);
+  });
+
   it("refetch 는 권한을 다시 확인한다", async () => {
     const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
     await waitFor(() => expect(hook.result.current.canExecute).toBe(true));
@@ -176,14 +219,19 @@ function summary(id: string): SimulationSavedStateSummary {
   return { id, name: null, sequenceNo: 1, scenarioId: "s1", scenarioName: "시나리오", savedAt: "2026-12-14T00:00:00Z", ruleSetVersion: 1 };
 }
 
-/** 앱 화면처럼 가정 hook · 저장본 목록 · 다시 계산 hook 을 함께 쓴다. 저장본 목록은 refetch 때 picker.listed 로 바뀐다 */
+/**
+ * 앱 화면처럼 가정 hook · 저장본 목록 · 다시 계산 hook 을 함께 쓴다. 저장본 목록은 refetch 때 picker.listed 로 바뀐다.
+ * pollList 는 화면이 30초마다 목록을 따로 다시 읽는 것을 흉내 낸다 — 다시 계산 흐름의 refetch 로 세지 않는다
+ */
 function renderFlow(initialScenarioId: string | null = "s1") {
   const picker = { listed: ["saved-mock-1"], status: "success" as SimulationResultStatus, refetches: 0 };
   const stages: string[] = [];
+  let listNow: () => void = () => {};
   const hook = renderHook(
     ({ scenarioId }) => {
       const assumptions = useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId });
       const [savedStates, setSavedStates] = useState<SimulationSavedStateSummary[]>([]);
+      listNow = () => setSavedStates(picker.listed.map(summary));
       const apply = useApplyAssumptions(RULE_SET, {
         tenantId: "7",
         scenarioId,
@@ -204,7 +252,7 @@ function renderFlow(initialScenarioId: string | null = "s1") {
     },
     { initialProps: { scenarioId: initialScenarioId } },
   );
-  return { hook, picker, stages };
+  return { hook, picker, stages, pollList: () => listNow() };
 }
 
 /** 시간을 step 씩 넘기고 그때마다 렌더를 반영한다 — 한 act 로 넘기면 그 안의 렌더가 끝에 한 번만 일어나 목록 변화를 볼 수 없다 */
@@ -428,6 +476,34 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     },
   );
 
+  it("목록이 Run 결과보다 먼저 새 저장본을 받아도 끝난 뒤 가정을 다시 읽어, 다시 누르면 충돌이 아니다", async () => {
+    let flow!: ReturnType<typeof renderFlow>;
+    let polled = false;
+    adapter = {
+      ...mock,
+      getRun: (runId, ctx) => {
+        // Run 이 끝나기 전에 화면의 주기 다시 읽기가 새 저장본을 먼저 받는다
+        if (!polled) {
+          polled = true;
+          flow.pollList();
+        }
+        return mock.getRun(runId, ctx);
+      },
+    };
+    flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+    expect(flow.hook.result.current.assumptions.revision).toBe(4);
+
+    flow.picker.listed = ["saved-mock-1", "saved-mock-2"];
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: flow.hook.result.current.assumptions.revision ?? -1 }));
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
   it("충돌로 끝나면 가정을 다시 읽어 바뀐 가정을 보인다", async () => {
     mock = createSimulationAssumptionMock({ outcome: "conflict", delayMs: 0 });
     adapter = mock;
@@ -489,9 +565,13 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
   it("새로 고친 목록에 20초 안에 저장본이 보이지 않으면 새로 고침 단계 실패이고, 그동안 5초마다 다시 읽는다", async () => {
     const flow = await started();
     flow.picker.listed = [];
+    const reads = requests().filter((request) => request === "getVariables").length;
 
     run(flow, EDIT_COST);
     await advance(30_000);
+
+    // 새로 고침 단계는 목록만 다시 읽고, 끝난 뒤 가정을 한 번 다시 읽는다
+    expect(requests().filter((request) => request === "getVariables").length).toBe(reads + 1);
 
     expect(flow.hook.result.current.apply.state).toEqual({
       stage: "failed",
@@ -599,6 +679,27 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(bodiesOf("updateVariables").length).toBe(patches + 1);
   });
 
+  it("저장 실행 요청이 응답하지 않아도 150분이 지나면 계산 단계 실패이고 요청을 끊는다", async () => {
+    const signals: AbortSignal[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (_scenarioId, _body, ctx) => {
+        signals.push(ctx.signal);
+        return new Promise(() => {});
+      },
+    };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(149 * 60_000, 60_000);
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "running", steps: [{ status: "done" }, { status: "running" }, { status: "pending" }] });
+    await advance(2 * 60_000, 10_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(true);
+  });
+
   it("150분이 지난 이어받기 기록도 한 번은 물어, 서버가 끝냈으면 끝냄으로 보인다", async () => {
     const longAgo = Date.now() - 3 * 60 * 60_000;
     sessionStorage.setItem(
@@ -611,6 +712,254 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     await advance(10_000);
 
     expect(flow.hook.result.current.apply).toMatchObject({ state: { stage: "done" }, savedStateId: "saved-mock-1" });
+  });
+
+  it("응답 없이 끊긴 저장 실행은 다시 누르면 가정을 다시 저장하지 않고 같은 key 로 이어받는다", async () => {
+    const sent: { idempotencyKey: string; name: string | null }[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? new Promise(() => {}) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const flow = await started();
+    run(flow, EDIT_COST, "가격 +10%");
+    await advance(151 * 60_000, 60_000);
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+    const writes = requests().filter((request) => request === "updateVariables" || request === "requestBinding").length;
+
+    run(flow, EDIT_COST, "다른 이름");
+    await advance(10_000);
+
+    expect(requests().filter((request) => request === "updateVariables" || request === "requestBinding").length).toBe(writes);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+    expect(sessionStorage.getItem(CHECKPOINT_KEY)).toBeNull();
+  });
+
+  it("저장 실행이 전송 오류로 끝나도 다시 누르면 같은 key 로 이어받는다", async () => {
+    const sent: unknown[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("failed");
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(bodiesOf("updateVariables")).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("응답 없이 끊긴 저장 실행 뒤 가정을 다시 고쳐 누르면, 옛 저장 실행을 이어받지 않고 고친 값을 새 key 로 처음부터 적용한다", async () => {
+    const sent: { idempotencyKey: string }[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("failed");
+
+    const editedAgain: AssumptionChange = { updated: [{ variableId: "variable-cost", method: "percent", value: "20" }], created: [] };
+    act(() => flow.hook.result.current.apply.run(editedAgain, { name: null, expectedVariableRevision: flow.hook.result.current.assumptions.revision ?? -1 }));
+    await advance(10_000);
+
+    const updates = bodiesOf("updateVariables") as { variables: { value: unknown }[] }[];
+    expect(updates).toHaveLength(2);
+    expect(updates[1].variables[0].value).toBe(20);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].idempotencyKey).not.toBe(sent[0].idempotencyKey);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+    expect(sessionStorage.getItem(CHECKPOINT_KEY)).toBeNull();
+  });
+
+  it("저장소를 쓸 수 없으면 응답 없이 끊긴 저장 실행 뒤 다시 누를 때 새 key 로 처음부터 한다", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    const sent: { idempotencyKey: string }[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("failed");
+
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: flow.hook.result.current.assumptions.revision ?? -1 }));
+    await advance(10_000);
+
+    expect(bodiesOf("updateVariables")).toHaveLength(2);
+    expect(sent[1].idempotencyKey).not.toBe(sent[0].idempotencyKey);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("다시 눌러 이어받은 저장 실행이 응답하기 전에 떠났다 돌아와도, 상한은 다시 누른 때부터 재고 끝낸다", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const sent: unknown[] = [];
+    adapter = {
+      ...mock,
+      saveRun: async (scenarioId, body, ctx) => {
+        sent.push(body);
+        if (sent.length === 1) return new Promise(() => {});
+        if (sent.length === 2) await held;
+        return mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const first = await started();
+    run(first, EDIT_COST);
+    await advance(151 * 60_000, 60_000);
+    expect(first.hook.result.current.apply.state.stage).toBe("failed");
+
+    run(first, EDIT_COST);
+    await advance(1_000);
+    expect(sent).toHaveLength(2);
+    first.hook.unmount();
+    release();
+
+    const second = renderFlow();
+    await advance(10_000);
+
+    expect(sent).toHaveLength(3);
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it.each([
+    ["전송 오류", () => Promise.resolve(failure(null)), 10_000],
+    ["150분 상한", () => new Promise<never>(() => {}), 151 * 60_000],
+  ] as const)("응답 없이 끊긴 저장 실행(%s)은 화면을 다시 열면 보내지 않고 계산 단계 실패로 보이며, 다시 누를 때 같은 key 로 이어받는다", async (_name, firstAnswer, untilFailed) => {
+    const sent: unknown[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? firstAnswer() : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const first = await started();
+    run(first, EDIT_COST);
+    await advance(untilFailed, 60_000);
+    expect(first.hook.result.current.apply.state.stage).toBe("failed");
+    first.hook.unmount();
+
+    const second = await started(renderFlow());
+    await advance(10_000);
+    expect(sent).toHaveLength(1);
+    expect(second.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+
+    run(second, EDIT_COST);
+    await advance(10_000);
+
+    expect(bodiesOf("updateVariables")).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("응답 없이 끊긴 저장 실행 뒤 화면을 다시 열고 가정을 고쳐 누르면, 고친 값을 새 key 로 처음부터 적용한다", async () => {
+    const sent: { idempotencyKey: string }[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const first = await started();
+    run(first, EDIT_COST);
+    await advance(10_000);
+    first.hook.unmount();
+
+    const second = await started(renderFlow());
+    const editedAgain: AssumptionChange = { updated: [{ variableId: "variable-cost", method: "percent", value: "20" }], created: [] };
+    act(() => second.hook.result.current.apply.run(editedAgain, { name: null, expectedVariableRevision: second.hook.result.current.assumptions.revision ?? -1 }));
+    await advance(10_000);
+
+    const updates = bodiesOf("updateVariables") as { variables: { value: unknown }[] }[];
+    expect(updates).toHaveLength(2);
+    expect(updates[1].variables[0].value).toBe(20);
+    expect(sent[1].idempotencyKey).not.toBe(sent[0].idempotencyKey);
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("떠나서 끊긴 150분 지난 저장 실행 기록에 서버가 Run 을 새로 접수하면, Run 을 한 번 조회하고 끝나지 않았으면 계산 단계 실패다", async () => {
+    const longAgo = Date.now() - 3 * 60 * 60_000;
+    sessionStorage.setItem(
+      CHECKPOINT_KEY,
+      JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: longAgo, phase: "saving", planHash: "plan-hash-1", applyMs: 1_000, computeStartedAt: longAgo + 1_000 }),
+    );
+
+    const flow = renderFlow();
+    await advance(60_000);
+
+    expect(bodiesOf("saveRun")).toEqual([{ expectedVariablePlanHash: "plan-hash-1", idempotencyKey: "k-1", name: null }]);
+    expect(requests().filter((request) => request === "getRun")).toHaveLength(1);
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+  });
+
+  it.each([
+    ["전송 오류", null, "failed", "saving"],
+    ["500", 500, "failed", null],
+    ["403", 403, "forbidden", null],
+  ] as const)("저장 실행이 응답 없이 끝날 때만 진행 위치를 남긴다 — %s", async (_name, status, stage, kept) => {
+    adapter = { ...mock, saveRun: () => Promise.resolve(failure(status)) };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe(stage);
+    if (stage === "failed") expect(flow.hook.result.current.apply.state).toMatchObject({ steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+    expect(JSON.parse(sessionStorage.getItem(CHECKPOINT_KEY) ?? "null")?.phase ?? null).toBe(kept);
+  });
+
+  it.each([
+    ["1초 뒤 같은 key 의 저장본을 재현하면 끝낸다", 1_000, "done"],
+    ["답하지 않으면 30초 뒤 계산 단계 실패다", Number.POSITIVE_INFINITY, "failed"],
+  ] as const)("150분이 지난 저장 실행 기록도 요청 하나는 30초 기다린다 — %s", async (_name, answerAfterMs, stage) => {
+    const longAgo = Date.now() - 3 * 60 * 60_000;
+    sessionStorage.setItem(
+      CHECKPOINT_KEY,
+      JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: longAgo, phase: "saving", planHash: "plan-hash-1", applyMs: 1_000, computeStartedAt: longAgo + 1_000 }),
+    );
+    const replay = createSimulationAssumptionMock({ outcome: "executedReplay", delayMs: 0 });
+    const sent: unknown[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return Number.isFinite(answerAfterMs) ? new Promise((resolve) => setTimeout(() => resolve(replay.saveRun(scenarioId, body, ctx)), answerAfterMs)) : new Promise(() => {});
+      },
+    };
+
+    const flow = renderFlow();
+    await advance(29_000);
+    if (stage === "failed") expect(flow.hook.result.current.apply.state.stage).toBe("running");
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe(stage);
+    expect(sent).toEqual([{ expectedVariablePlanHash: "plan-hash-1", idempotencyKey: "k-1", name: null }]);
   });
 
   it("150분이 지난 이어받기 기록의 조회가 조금 늦게 답해도 기다려 끝냄으로 보인다", async () => {

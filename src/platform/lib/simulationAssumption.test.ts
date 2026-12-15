@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyStateOf,
+  hasAssumptionChanges,
   toAssumptionRequests,
   verdictOfBinding,
   verdictOfRun,
@@ -178,6 +179,21 @@ describe("toAssumptionRequests — 편집 값을 요청 본문으로", () => {
     expect(toAssumptionRequests({ updated: [{ variableId: "v2", method: "percent", value: "1" }], created: [] }, context)).toEqual({ ok: false, message: null });
     expect(toAssumptionRequests({ updated: [{ variableId: "nope", method: "set", value: "1" }], created: [] }, context)).toEqual({ ok: false, message: null });
     expect(toAssumptionRequests({ updated: [], created: [{ candidateId: "nope", method: "set", value: "1" }] }, context)).toEqual({ ok: false, message: null });
+  });
+});
+
+describe("hasAssumptionChanges — 서버 값과 다른 편집이 있는가", () => {
+  const assumptions = toSimulationAssumptions([variable({ id: "v1", operation: "PERCENT_CHANGE", value: 10 })], CATALOG);
+
+  it.each([
+    ["같은 방법 · 같은 값", { updated: [{ variableId: "v1", method: "percent" as const, value: "10%" }], created: [] }, false],
+    ["편집이 없음", { updated: [], created: [] }, false],
+    ["값이 다름", { updated: [{ variableId: "v1", method: "percent" as const, value: "20" }], created: [] }, true],
+    ["방법이 다름", { updated: [{ variableId: "v1", method: "set" as const, value: "10" }], created: [] }, true],
+    ["모르는 가정", { updated: [{ variableId: "v9", method: "percent" as const, value: "10" }], created: [] }, true],
+    ["더한 가정", { updated: [], created: [{ candidateId: "product/cost", method: "set" as const, value: "1" }] }, true],
+  ])("%s → %s", (_name, change, expected) => {
+    expect(hasAssumptionChanges(change, assumptions)).toBe(expected);
   });
 });
 
