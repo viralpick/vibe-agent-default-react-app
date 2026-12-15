@@ -7,9 +7,9 @@ export type RecalculateAvailability = "ready" | "locked" | "unchanged" | "runnin
 
 /**
  * 버튼을 열지 정한다. 계산 중 → 권한 → 직전 실패 → 바꾼 가정 순서로 본다.
- * 직전 실행이 반영 · 계산 단계에서 실패했으면 바꾼 가정이 없어도 연다 — 반영은 실패와 무관하게 서버에 남아 편집이 서버 값과
- * 같아지므로, 열지 않으면 같은 가정으로 다시 계산할 길이 없다. 값 오류(요청 없이 끝나 실패한 단계가 없음)와 새로 고침 실패
- * (저장본은 이미 생김)는 열지 않는다 — 열면 같은 가정으로 저장본이 하나 더 생긴다 (AOS-9766)
+ * 직전 실행이 반영 · 계산 단계에서 실패했으면 바꾼 가정이 없어도 연다 — 저장한 가정은 실패와 무관하게 서버에 남아 편집이 서버 값과
+ * 같아지므로, 열지 않으면 같은 가정으로 다시 계산할 길이 없다. 가정 저장 자체의 실패(서버에 남은 것 없음), 값 오류(요청 없이
+ * 끝나 실패한 단계가 없음), 새로 고침 실패(저장본은 이미 생김)는 열지 않는다 — 열면 같은 가정으로 저장본이 하나 더 생긴다 (AOS-9766)
  */
 export function recalculateAvailability(state: AssumptionApplyState, canExecute: boolean, changed: boolean): RecalculateAvailability {
   if (state.stage === "running") return "running";
@@ -18,7 +18,7 @@ export function recalculateAvailability(state: AssumptionApplyState, canExecute:
 }
 
 function isRetryableFailure(state: AssumptionApplyState): boolean {
-  return state.stage === "failed" && state.steps.some((step) => step.status === "failed" && step.key !== "refresh");
+  return state.stage === "failed" && !state.nothingSaved && state.steps.some((step) => step.status === "failed" && step.key !== "refresh");
 }
 
 /** 잠긴 까닭을 버튼 설명으로 보인다 */

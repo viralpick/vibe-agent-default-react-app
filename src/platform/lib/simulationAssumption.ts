@@ -31,8 +31,11 @@ export type AssumptionApplyState =
       elapsedMs: number;
       changedCount?: { before: number; after: number };
     }
-  /** message 는 사용자에게 그대로 보여 줄 문구만 넘긴다(오류 코드 · 내부 메시지는 넘기지 않는다). 없으면 실패한 단계에 맞는 기본 문구를 보인다 */
-  | { stage: "failed"; steps: AssumptionApplyStep[]; message: string | null }
+  /**
+   * message 는 사용자에게 그대로 보여 줄 문구만 넘긴다(오류 코드 · 내부 메시지는 넘기지 않는다). 없으면 실패한 단계에 맞는 기본 문구를 보인다.
+   * nothingSaved 는 가정 저장(PATCH · POST · 대조용 GET)에서 끝나 서버 가정이 그대로라는 뜻이다. 반영 접수부터의 실패는 가정이 이미 저장돼 있다
+   */
+  | { stage: "failed"; steps: AssumptionApplyStep[]; message: string | null; nothingSaved?: true }
   /**
    * 아래 넷은 앱 화면에만 있는 결과다. conflict · forbidden 은 단계 목록 없이 안내 문구만 보인다.
    * conflict 는 가정을 저장하기 전에 난다. forbidden 은 가정을 저장한 뒤 반영 · 저장 실행 · Run 에서도 날 수 있다
@@ -395,7 +398,10 @@ export interface SimulationRunState {
   failureDetail?: string | null;
 }
 
-/** `GET /authz/me/can` 응답 */
+/**
+ * `GET /authz/me/can` 응답. 권한 기능이 꺼진 환경에서는 서버가 쓰기를 막지 않으므로, 서버에 묻지 않고 요청부가
+ * `{ allowed: true, scope: "ALL" }` 로 답한다 — 이때의 값은 "허용됨" 이 아니라 "판정하지 않음" 이다 (AOS-9766)
+ */
 export interface ExecutePermission {
   allowed: boolean;
   scope: "ALL" | "CONDITIONAL" | null;
@@ -428,7 +434,7 @@ export type ApplyOutcome =
   | { kind: "no_changes" }
   | { kind: "blocked" }
   /** message 는 서버의 사용자 안내(errorMessage · failureMessage)만. 코드 · 진단 원문 · 전송 오류 글은 넣지 않는다 */
-  | { kind: "failed"; step: AssumptionApplyStepKey; message: string | null };
+  | { kind: "failed"; step: AssumptionApplyStepKey; message: string | null; nothingSaved?: true };
 
 /** 응답 하나를 읽은 결과. 앞 넷은 다음 단계로 가는 갈래다 */
 export type ApplyVerdict =
@@ -539,7 +545,12 @@ export function applyStateOf(outcome: ApplyOutcome, timing: ApplyTiming): Assump
     case "blocked":
       return { stage: outcome.kind, steps: applySteps({ applyMs: timing.applyMs }) };
     case "failed":
-      return { stage: "failed", steps: applySteps(timing, { key: outcome.step, status: "failed" }), message: outcome.message };
+      return {
+        stage: "failed",
+        steps: applySteps(timing, { key: outcome.step, status: "failed" }),
+        message: outcome.message,
+        ...(outcome.nothingSaved ? { nothingSaved: true as const } : {}),
+      };
     case "done": {
       const steps = applySteps(timing);
       const elapsedMs = steps.reduce((sum, step) => sum + (step.elapsedMs ?? 0), 0);

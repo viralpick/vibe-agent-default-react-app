@@ -285,6 +285,24 @@ describe("hasAssumptionChanges — 다시 계산할 편집이 있는가", () => 
 
     expect(hasAssumptionChanges(change, assumptions)).toBe(true);
   });
+
+  describe("참 · 거짓 가정은 대소문자 없이 true · false 로 읽어 견준다", () => {
+    const booleanAssumptions = toSimulationAssumptions(
+      [variable({ id: "v3", property: "active", operation: "SET", valueKind: "BOOLEAN", value: true, selector: [] })],
+      CATALOG,
+    );
+
+    it.each([
+      ["True", false],
+      [" true ", false],
+      ["false", true],
+      ["yes", true],
+    ])("서버 값 true 에 %j 를 적으면 바뀐 것: %s", (value, changed) => {
+      const change = { updated: [{ variableId: "v3", method: "set" as const, value }], created: [] };
+
+      expect(hasAssumptionChanges(change, booleanAssumptions)).toBe(changed);
+    });
+  });
 });
 
 describe("응답 → 결과 대응표", () => {

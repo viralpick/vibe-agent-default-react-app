@@ -378,7 +378,8 @@ async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Pro
       case "write": {
         const written = await writeAssumptions(at, flow);
         if (written === ABORTED) return ABORTED;
-        if (written) return endWith(written);
+        // 가정 저장에서 실패했으면 서버 가정은 그대로다 — 버튼은 편집이 서버 값과 다를 때만 다시 연다
+        if (written) return endWith(written.kind === "failed" ? { ...written, nothingSaved: true } : written);
         const accepted = await abortable(flow.adapter.requestBinding(scenarioId, ctx), flow.signal);
         if (accepted === ABORTED) return ABORTED;
         if (!accepted.ok) return endWith(verdictOfWrite(accepted, { conflictOn409: false }));

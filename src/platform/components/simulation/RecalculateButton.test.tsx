@@ -69,6 +69,8 @@ describe("recalculateAvailability — 버튼을 열지 정하는 순서", () => 
     message,
   });
   const failed = failedAt("compute");
+  // 가정 저장(PATCH · POST)이 실패하면 서버에 남은 것이 없다
+  const saveFailed: AssumptionApplyState = { ...(failedAt("apply") as Extract<AssumptionApplyState, { stage: "failed" }>), nothingSaved: true };
   // 값 오류는 요청 없이 끝나 실패한 단계가 없다
   const valueError: AssumptionApplyState = { stage: "failed", steps: applySteps({}), message: "값을 true 또는 false 로 적어 주세요." };
 
@@ -80,6 +82,8 @@ describe("recalculateAvailability — 버튼을 열지 정하는 순서", () => 
     ["바꾼 가정이 없으면 unchanged", idle, true, false, "unchanged"],
     ["직전 계산이 실패했으면 바꾼 가정이 없어도 ready", failed, true, false, "ready"],
     ["직전 반영이 실패했으면 바꾼 가정이 없어도 ready", failedAt("apply"), true, false, "ready"],
+    ["가정 저장이 실패해 서버에 남은 것이 없으면 바꾼 가정이 없을 때 unchanged", saveFailed, true, false, "unchanged"],
+    ["가정 저장이 실패해도 고친 가정이 그대로 있으면 ready", saveFailed, true, true, "ready"],
     ["값 오류로 요청 없이 끝났으면 바꾼 가정이 없을 때 unchanged", valueError, true, false, "unchanged"],
     ["저장본이 생긴 뒤 새로 고침만 실패했으면 바꾼 가정이 없을 때 unchanged", failedAt("refresh"), true, false, "unchanged"],
   ] as const)("%s", (_, state, canExecute, changed, expected) => {

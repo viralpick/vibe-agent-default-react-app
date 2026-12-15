@@ -9,9 +9,19 @@ import { useApplyAssumptions, useSimulationAssumptions, useSimulationCanExecute 
 import type { SimulationResultStatus, SimulationSavedStateSummary } from "./useSimulationResult";
 
 let adapter: SimulationAssumptionAdapter;
+// hook 이 어댑터에 넘긴 클라이언트. useApiClient() 를 거쳐야 iframe 토큰 공급자가 설치된다
+const adapterClients: unknown[] = [];
 vi.mock("@/platform/api/simulationAssumptionApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/api/simulationAssumptionApi")>()),
-  simulationAssumptionAdapter: () => adapter,
+  simulationAssumptionAdapter: (client: unknown) => {
+    adapterClients.push(client);
+    return adapter;
+  },
+}));
+const HOOK_CLIENT = { name: "useApiClient 가 돌려준 클라이언트" };
+vi.mock("@/platform/api/api.client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/api/api.client")>()),
+  useApiClient: () => HOOK_CLIENT,
 }));
 
 const RULE_SET = { id: "rule-set-1" };
@@ -39,7 +49,21 @@ let mock: SimulationAssumptionMock;
 beforeEach(() => {
   mock = createSimulationAssumptionMock({ outcome: "success", delayMs: 0 });
   adapter = mock;
+  adapterClients.length = 0;
   sessionStorage.clear();
+});
+
+describe("가정 hook 셋 — 요청부", () => {
+  it("useApiClient() 가 돌려준 클라이언트로 요청부를 고른다", async () => {
+    renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+    renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
+    const picker = { savedStates: [], status: "success" as const, refetch: vi.fn() };
+    const assumptions = { variables: [], candidates: [], refetch: vi.fn() };
+    renderHook(() => useApplyAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1", picker, assumptions }));
+
+    await waitFor(() => expect(adapterClients.length).toBeGreaterThanOrEqual(3));
+    expect(new Set(adapterClients)).toEqual(new Set([HOOK_CLIENT]));
+  });
 });
 
 afterEach(() => {

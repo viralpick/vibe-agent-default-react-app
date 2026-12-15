@@ -116,6 +116,33 @@ describe("가정을 고쳐 다시 계산하는 화면 — 바꾼 가정이 없�
   });
 });
 
+describe("가정을 고쳐 다시 계산하는 화면 — 가정 저장 실패", () => {
+  it("가정 저장이 실패하면 서버 가정은 그대로라, 편집을 서버 값으로 되돌리면 버튼이 잠긴다", async () => {
+    await renderPanel("success");
+    adapter = { ...adapter, updateVariables: () => Promise.resolve({ ok: false, status: 500, code: null, message: "Request failed" }) };
+    const original = (screen.getAllByLabelText("값")[0] as HTMLInputElement).value;
+
+    fireEvent.change(screen.getAllByLabelText("값")[0], { target: { value: "10" } });
+    recalculate();
+    await advance(1_000, new Set());
+
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeEnabled();
+    fireEvent.change(screen.getAllByLabelText("값")[0], { target: { value: original } });
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
+  });
+
+  it("가정은 저장됐고 반영 접수만 실패했으면, 서버 값과 같아도 같은 가정으로 다시 계산할 수 있다", async () => {
+    await renderPanel("success");
+    adapter = { ...adapter, requestBinding: () => Promise.resolve({ ok: false, status: 500, code: null, message: "Request failed" }) };
+
+    fireEvent.change(screen.getAllByLabelText("값")[0], { target: { value: "10" } });
+    recalculate();
+    await advance(1_000, new Set());
+
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeEnabled();
+  });
+});
+
 describe("가정을 고쳐 다시 계산하는 화면", () => {
   it("값을 고쳐 다시 계산하면 세 단계를 차례로 보이고, 끝나면 접힌 요약을 보인다", async () => {
     await renderPanel("success");
