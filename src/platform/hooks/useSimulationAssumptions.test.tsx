@@ -1,0 +1,825 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createSimulationAssumptionMock,
+  UNBOUND_SIMULATION_ASSUMPTION_ADAPTER,
+  type SimulationAssumptionMock,
+} from "@/platform/api/simulationAssumptionMock";
+import type { AssumptionChange, AdapterResult, SimulationAssumptionAdapter } from "@/platform/lib/simulationAssumption";
+import { useApplyAssumptions, useSimulationAssumptions, useSimulationCanExecute } from "./useSimulationAssumptions";
+import type { SimulationResultStatus, SimulationSavedStateSummary } from "./useSimulationResult";
+
+let adapter: SimulationAssumptionAdapter;
+vi.mock("@/platform/api/simulationAssumptionMock", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/api/simulationAssumptionMock")>()),
+  simulationAssumptionAdapter: () => adapter,
+}));
+
+const RULE_SET = { id: "rule-set-1" };
+
+function failure(status: number | null): AdapterResult<never> {
+  return { ok: false, status, code: null, message: "Request failed" };
+}
+
+let mock: SimulationAssumptionMock;
+
+beforeEach(() => {
+  mock = createSimulationAssumptionMock({ outcome: "success", delayMs: 0 });
+  adapter = mock;
+  sessionStorage.clear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("useSimulationAssumptions — 시나리오의 가정과 더할 수 있는 칸", () => {
+  it("가정 · 후보를 함께 읽어 카드 글 · revision · 편집할 수 있는 후보를 돌려준다", async () => {
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+
+    expect(hook.result.current.status).toBe("running");
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+
+    expect(hook.result.current.revision).toBe(3);
+    expect(hook.result.current.variables.map(({ target, condition, method, value, methods }) => ({ target, condition, method, value, methods }))).toEqual([
+      { target: "제품 · 원가", condition: "카테고리 같음 A", method: "percent", value: "5", methods: ["percent", "set"] },
+      { target: "제품 · 판매가", condition: "판매가 10,000~50,000 사이", method: "delta", value: "1000", methods: [] },
+    ]);
+    expect(hook.result.current.candidates.map((candidate) => candidate.label)).toEqual(["제품 · 원가", "제품 · 판매가", "제품 · 카테고리"]);
+    expect(hook.result.current).toMatchObject({ isForbidden: false, error: null });
+    expect(mock.calls).toEqual([
+      { request: "getVariables", tenantId: "7", scenarioId: "s1" },
+      { request: "getCandidates", tenantId: "7", scenarioId: "s1" },
+    ]);
+  });
+
+  it.each([null, undefined, ""])("시나리오를 아직 고르지 않았으면(%j) 조회하지 않고 idle 이다", (scenarioId) => {
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId }));
+
+    expect(hook.result.current).toMatchObject({ status: "idle", variables: [], candidates: [], revision: null });
+    expect(mock.calls).toEqual([]);
+  });
+
+  it("시나리오가 바뀌면 이전 조회를 끊고 새 시나리오의 결과만 낸다", async () => {
+    const signals: AbortSignal[] = [];
+    const slow = new Promise<never>(() => {});
+    adapter = {
+      ...mock,
+      getVariables: (scenarioId, ctx) => {
+        signals.push(ctx.signal);
+        return scenarioId === "a" ? slow : mock.getVariables(scenarioId, ctx);
+      },
+    };
+    const hook = renderHook(({ scenarioId }) => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId }), {
+      initialProps: { scenarioId: "a" },
+    });
+
+    hook.rerender({ scenarioId: "b" });
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+
+    expect(signals[0].aborted).toBe(true);
+    expect(hook.result.current.revision).toBe(3);
+  });
+
+  it("403 은 오류가 아니라 forbidden 이다", async () => {
+    adapter = { ...mock, getVariables: () => Promise.resolve(failure(403)) };
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("forbidden"));
+    expect(hook.result.current).toMatchObject({ isForbidden: true, error: null, variables: [] });
+  });
+
+  it.each([500, null])("그 밖의 실패(%j)는 error 다", async (status) => {
+    adapter = { ...mock, getCandidates: () => Promise.resolve(failure(status)) };
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+    expect(hook.result.current.isForbidden).toBe(false);
+    expect(hook.result.current.error).toBeInstanceOf(Error);
+  });
+
+  it("refetch 는 같은 조건으로 다시 읽고, 다시 읽는 동안 받은 가정을 그대로 둔다", async () => {
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+
+    act(() => hook.result.current.refetch());
+
+    expect(hook.result.current.status).toBe("success");
+    expect(hook.result.current.variables).toHaveLength(2);
+    await waitFor(() => expect(mock.calls.filter((call) => call.request === "getVariables")).toHaveLength(2));
+    expect(mock.calls.at(-2)).toEqual({ request: "getVariables", tenantId: "7", scenarioId: "s1" });
+  });
+
+  it("연결되지 않은 요청부면 서버를 부르지 않고 error 다", async () => {
+    adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
+    const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+  });
+});
+
+describe("useSimulationCanExecute — 다시 계산 버튼을 열지", () => {
+  it.each([
+    [{ allowed: true, scope: "ALL" as const }, true],
+    [{ allowed: true, scope: "CONDITIONAL" as const }, false],
+    [{ allowed: false, scope: null }, false],
+  ])("%j 이면 canExecute 가 %s 다", async (permission, expected) => {
+    adapter = { ...mock, canExecute: () => Promise.resolve({ ok: true as const, data: permission }) };
+    const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
+
+    expect(hook.result.current).toMatchObject({ canExecute: false, status: "running" });
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+    expect(hook.result.current.canExecute).toBe(expected);
+  });
+
+  it.each([401, 500, null])("확인하지 못하면(%j) 잠근다", async (status) => {
+    adapter = { ...mock, canExecute: () => Promise.resolve(failure(status)) };
+    const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+    expect(hook.result.current.canExecute).toBe(false);
+  });
+
+  it("연결되지 않은 요청부면 잠근다", async () => {
+    adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
+    const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("error"));
+    expect(hook.result.current.canExecute).toBe(false);
+  });
+
+  it("refetch 는 권한을 다시 확인한다", async () => {
+    const hook = renderHook(() => useSimulationCanExecute({ tenantId: "7" }));
+    await waitFor(() => expect(hook.result.current.canExecute).toBe(true));
+
+    act(() => hook.result.current.refetch());
+
+    await waitFor(() => expect(mock.calls.filter((call) => call.request === "canExecute")).toHaveLength(2));
+  });
+});
+
+// ─── 다시 계산 흐름
+
+const EDIT_COST: AssumptionChange = { updated: [{ variableId: "variable-cost", method: "percent", value: "10" }], created: [] };
+const ADD_TWO: AssumptionChange = {
+  updated: [],
+  created: [
+    { candidateId: "product/cost", method: "set", value: "1200" },
+    { candidateId: "product/category", method: "set", value: "B" },
+  ],
+};
+const CHECKPOINT_KEY = "aos:simulation-apply:7:s1";
+
+function summary(id: string): SimulationSavedStateSummary {
+  return { id, name: null, sequenceNo: 1, scenarioId: "s1", scenarioName: "시나리오", savedAt: "2026-12-14T00:00:00Z", ruleSetVersion: 1 };
+}
+
+/** 앱 화면처럼 가정 hook · 저장본 목록 · 다시 계산 hook 을 함께 쓴다. 저장본 목록은 refetch 때 picker.listed 로 바뀐다 */
+function renderFlow(initialScenarioId: string | null = "s1") {
+  const picker = { listed: ["saved-mock-1"], status: "success" as SimulationResultStatus, refetches: 0 };
+  const stages: string[] = [];
+  const hook = renderHook(
+    ({ scenarioId }) => {
+      const assumptions = useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId });
+      const [savedStates, setSavedStates] = useState<SimulationSavedStateSummary[]>([]);
+      const apply = useApplyAssumptions(RULE_SET, {
+        tenantId: "7",
+        scenarioId,
+        assumptions,
+        picker: {
+          savedStates,
+          status: picker.status,
+          refetch: () => {
+            picker.refetches += 1;
+            setSavedStates(picker.listed.map(summary));
+          },
+        },
+      });
+      const { state } = apply;
+      const label = state.stage === "running" ? `running:${state.steps.find((step) => step.status === "running")?.key}` : state.stage;
+      if (stages.at(-1) !== label) stages.push(label);
+      return { assumptions, apply };
+    },
+    { initialProps: { scenarioId: initialScenarioId } },
+  );
+  return { hook, picker, stages };
+}
+
+/** 시간을 step 씩 넘기고 그때마다 렌더를 반영한다 — 한 act 로 넘기면 그 안의 렌더가 끝에 한 번만 일어나 목록 변화를 볼 수 없다 */
+async function advance(ms: number, step = 100) {
+  for (let passed = 0; passed < ms || passed === 0; passed += step) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(step, Math.max(ms - passed, 0)));
+    });
+    if (ms === 0) break;
+  }
+}
+
+/** 그 요청이 나갈 때까지 시간을 조금씩 넘긴다 */
+async function advanceUntil(request: keyof SimulationAssumptionAdapter) {
+  for (let i = 0; i < 1000 && !requests().includes(request); i += 1) await advance(100);
+  expect(requests()).toContain(request);
+}
+
+function requests(from = 0) {
+  return mock.calls.slice(from).map((call) => call.request);
+}
+
+function bodiesOf(request: string) {
+  return mock.calls.filter((call) => call.request === request).map((call) => call.body);
+}
+
+describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  async function started(flow = renderFlow()) {
+    await advance(0);
+    expect(flow.hook.result.current.assumptions.status).toBe("success");
+    return flow;
+  }
+
+  function run(flow: ReturnType<typeof renderFlow>, change: AssumptionChange, name: string | null = "가격 +10%") {
+    act(() => flow.hook.result.current.apply.run(change, { name, expectedVariableRevision: 3 }));
+  }
+
+  it("고친 가정을 저장 → 반영 → 저장 실행 → Run → 새로 고침 순서로 끝내고 새 저장본 id 를 낸다", async () => {
+    const flow = await started();
+    const before = mock.calls.length;
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(requests(before)).toEqual([
+      "updateVariables",
+      "requestBinding",
+      "getBinding",
+      "getBinding",
+      "getBinding",
+      "saveRun",
+      "getRun",
+      "getRun",
+      "getRun",
+      "getVariables",
+      "getCandidates",
+    ]);
+    expect(bodiesOf("updateVariables")[0]).toMatchObject({ expectedVariableRevision: 3, variables: [{ variableId: "variable-cost", operation: "PERCENT_CHANGE", value: 10 }] });
+    expect(bodiesOf("saveRun")).toEqual([{ expectedVariablePlanHash: "plan-hash-1", idempotencyKey: expect.any(String), name: "가격 +10%" }]);
+    expect(flow.picker.refetches).toBeGreaterThanOrEqual(1);
+    expect(flow.stages).toEqual(["idle", "running:apply", "running:compute", "running:refresh", "done"]);
+    const { state, savedStateId, error } = flow.hook.result.current.apply;
+    expect(state).toMatchObject({
+      stage: "done",
+      steps: [
+        { key: "apply", status: "done", elapsedMs: expect.any(Number) },
+        { key: "compute", status: "done", elapsedMs: expect.any(Number) },
+        { key: "refresh", status: "done", elapsedMs: expect.any(Number) },
+      ],
+      elapsedMs: expect.any(Number),
+    });
+    expect(savedStateId).toBe("saved-mock-1");
+    expect(error).toBeNull();
+    expect(sessionStorage.getItem(CHECKPOINT_KEY)).toBeNull();
+  });
+
+  it("새 가정만이면 PATCH 없이 revision 을 대조하고 하나씩 선언한다", async () => {
+    const flow = await started();
+    const before = mock.calls.length;
+
+    run(flow, ADD_TWO);
+    await advance(10_000);
+
+    expect(requests(before).slice(0, 4)).toEqual(["getVariables", "declareVariable", "declareVariable", "requestBinding"]);
+    expect(bodiesOf("declareVariable")).toEqual([
+      { label: "제품 · 원가", objectType: "product", property: "cost", operation: "SET", value: 1200, selector: [] },
+      { label: "제품 · 카테고리", objectType: "product", property: "category", operation: "SET", value: "B", selector: [] },
+    ]);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("고친 가정과 새 가정이 함께면 PATCH 가 먼저이고 revision 대조 조회는 없다", async () => {
+    const flow = await started();
+    const before = mock.calls.length;
+
+    run(flow, { updated: EDIT_COST.updated, created: [ADD_TWO.created[0]] });
+    await advance(10_000);
+
+    expect(requests(before).slice(0, 3)).toEqual(["updateVariables", "declareVariable", "requestBinding"]);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("PATCH 가 409 면 conflict 이고 반영을 접수하지 않는다", async () => {
+    mock = createSimulationAssumptionMock({ outcome: "conflict", delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "conflict" });
+    expect(requests()).not.toContain("requestBinding");
+    expect(sessionStorage.getItem(CHECKPOINT_KEY)).toBeNull();
+  });
+
+  it("새 가정만인데 그 사이 revision 이 바뀌었으면 conflict 이고 선언하지 않는다", async () => {
+    mock = createSimulationAssumptionMock({ outcome: "conflict", delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+
+    run(flow, ADD_TWO);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "conflict" });
+    expect(requests()).not.toContain("declareVariable");
+  });
+
+  it.each([
+    ["가정 저장", "updateVariables", "requestBinding"],
+    ["반영 접수", "requestBinding", "getBinding"],
+    ["저장 실행", "saveRun", "getRun"],
+  ] as const)("%s 이 403 이면 forbidden 이고 다음 요청이 없다", async (_name, request, next) => {
+    adapter = { ...mock, [request]: () => Promise.resolve(failure(403)) };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "forbidden" });
+    expect(requests()).not.toContain(next);
+  });
+
+  it("반영이 실행 권한 없음으로 끝나면 forbidden 이고 저장 실행을 하지 않는다", async () => {
+    mock = createSimulationAssumptionMock({ outcome: "forbiddenBinding", delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "forbidden" });
+    expect(requests()).not.toContain("saveRun");
+  });
+
+  it.each([
+    ["VARIABLE_BINDING_UNRESOLVABLE", "가정이 가리키는 값을 찾지 못해 반영하지 못했어요."],
+    ["REQUESTER_PASSPORT_EXPIRED", "로그인이 만료됐어요. 다시 로그인해 주세요."],
+  ])("반영이 %s 로 끝나면 반영 단계 실패이고 서버 안내를 그대로 낸다", async (errorCode, errorMessage) => {
+    adapter = {
+      ...mock,
+      getBinding: (_scenarioId, bindingId) =>
+        Promise.resolve({ ok: true as const, data: { bindingId, status: "FAILED" as const, planHash: null, errorCode, errorMessage, errorDetail: "internal" } }),
+    };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({
+      stage: "failed",
+      steps: [
+        { key: "apply", status: "failed" },
+        { key: "compute", status: "pending" },
+        { key: "refresh", status: "pending" },
+      ],
+      message: errorMessage,
+    });
+    expect(flow.hook.result.current.apply.error?.message).toBe(errorMessage);
+  });
+
+  it.each(["noChanges", "blocked"] as const)("저장 실행이 %s 면 반영까지 끝난 단계로 멈추고 Run · 새로 고침이 없다", async (outcome) => {
+    mock = createSimulationAssumptionMock({ outcome, delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({
+      stage: outcome === "noChanges" ? "no_changes" : "blocked",
+      steps: [
+        { key: "apply", status: "done", elapsedMs: expect.any(Number) },
+        { key: "compute", status: "pending" },
+        { key: "refresh", status: "pending" },
+      ],
+    });
+    expect(requests()).not.toContain("getRun");
+    expect(flow.picker.refetches).toBe(0);
+  });
+
+  it.each(["runFailed", "noChanges", "blocked", "bindingFailed"] as const)(
+    "%s 로 끝나면 저장한 가정을 다시 읽어, 지금 revision 으로 다시 누르면 충돌이 아니다",
+    async (outcome) => {
+      mock = createSimulationAssumptionMock({ outcome, delayMs: 0 });
+      adapter = mock;
+      const flow = await started();
+      const before = flow.hook.result.current.assumptions.revision;
+
+      run(flow, EDIT_COST);
+      await advance(10_000);
+      const after = flow.hook.result.current.assumptions.revision;
+      act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: after ?? -1 }));
+      await advance(10_000);
+
+      expect(after).not.toBe(before);
+      expect(flow.hook.result.current.apply.state.stage).not.toBe("conflict");
+    },
+  );
+
+  it("충돌로 끝나면 가정을 다시 읽어 바뀐 가정을 보인다", async () => {
+    mock = createSimulationAssumptionMock({ outcome: "conflict", delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+    const reads = requests().filter((request) => request === "getVariables").length;
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe("conflict");
+    expect(requests().filter((request) => request === "getVariables").length).toBeGreaterThan(reads);
+  });
+
+  it("저장 실행이 같은 key 의 저장본을 재현하면 Run 을 조회하지 않고 새로 고쳐 끝낸다", async () => {
+    mock = createSimulationAssumptionMock({ outcome: "executedReplay", delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(requests()).not.toContain("getRun");
+    expect(flow.hook.result.current.apply).toMatchObject({ state: { stage: "done" }, savedStateId: "saved-mock-1" });
+  });
+
+  it.each([
+    ["executedFailed", "계산 중 오류가 나서 저장하지 못했어요."],
+    ["runFailed", "계산 중 오류가 나서 저장하지 못했어요."],
+    ["publishConflict", "다른 계산이 먼저 저장돼 이번 계산은 저장하지 못했어요."],
+  ] as const)("%s 면 계산 단계 실패이고 서버 안내를 그대로 낸다", async (outcome, message) => {
+    mock = createSimulationAssumptionMock({ outcome, delayMs: 0 });
+    adapter = mock;
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({
+      stage: "failed",
+      steps: [
+        { key: "apply", status: "done", elapsedMs: expect.any(Number) },
+        { key: "compute", status: "failed" },
+        { key: "refresh", status: "pending" },
+      ],
+      message,
+    });
+  });
+
+  it("Run 이 SUCCESS 인데 저장본 id 가 없으면 계산 단계 실패다", async () => {
+    adapter = { ...mock, getRun: (runId) => Promise.resolve({ ok: true as const, data: { runId, status: "SUCCESS" as const, savedStateId: null } }) };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }], message: null });
+  });
+
+  it("새로 고친 목록에 20초 안에 저장본이 보이지 않으면 새로 고침 단계 실패이고, 그동안 5초마다 다시 읽는다", async () => {
+    const flow = await started();
+    flow.picker.listed = [];
+
+    run(flow, EDIT_COST);
+    await advance(30_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({
+      stage: "failed",
+      steps: [
+        { key: "apply", status: "done", elapsedMs: expect.any(Number) },
+        { key: "compute", status: "done", elapsedMs: expect.any(Number) },
+        { key: "refresh", status: "failed" },
+      ],
+      message: null,
+    });
+    expect(flow.picker.refetches).toBe(4);
+    expect(flow.hook.result.current.apply.error?.message).toBe("계산은 끝났어요. 화면을 새로 고쳐 결과를 확인해 주세요.");
+  });
+
+  it.each(["error", "forbidden"] as const)("저장본 목록이 %s 면 새로 고침 단계 실패다", async (status) => {
+    const flow = await started();
+    flow.picker.listed = [];
+    flow.picker.status = status;
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "done" }, { status: "failed" }] });
+  });
+
+  it.each([500, null])("가정 저장이 %j 로 실패하면 반영 단계 실패이고 안내가 없다", async (status) => {
+    adapter = { ...mock, updateVariables: () => Promise.resolve(failure(status)) };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "failed" }, { status: "pending" }, { status: "pending" }], message: null });
+  });
+
+  it("Run 조회가 연달아 세 번 실패하면 계산 단계 실패이고, 두 번 실패 뒤 회복하면 이어 간다", async () => {
+    let failures = 0;
+    const failing = (limit: number): SimulationAssumptionAdapter["getRun"] => (runId, ctx) => {
+      if (failures < limit) {
+        failures += 1;
+        return Promise.resolve(failure(503));
+      }
+      return mock.getRun(runId, ctx);
+    };
+
+    adapter = { ...mock, getRun: failing(3) };
+    const broken = await started();
+    run(broken, EDIT_COST);
+    await advance(30_000);
+    expect(broken.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }], message: null });
+    broken.hook.unmount();
+
+    failures = 0;
+    sessionStorage.clear();
+    mock = createSimulationAssumptionMock({ outcome: "success", delayMs: 0 });
+    adapter = { ...mock, getRun: failing(2) };
+    const recovering = await started(renderFlow());
+    run(recovering, EDIT_COST);
+    await advance(30_000);
+    expect(recovering.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("Run 이 150분 넘게 끝나지 않으면 계산 단계 실패이고, 140분에 끝나면 성공이다", async () => {
+    const runFinishingAt = (finishMs: number): SimulationAssumptionAdapter["getRun"] => {
+      let startedAt: number | null = null;
+      return (runId) => {
+        startedAt ??= Date.now();
+        const done = Date.now() - startedAt >= finishMs;
+        return Promise.resolve({ ok: true as const, data: done ? { runId, status: "SUCCESS" as const, savedStateId: "saved-mock-1" } : { runId, status: "RUNNING" as const } });
+      };
+    };
+
+    adapter = { ...mock, getRun: runFinishingAt(Number.POSITIVE_INFINITY) };
+    const endless = await started();
+    run(endless, EDIT_COST);
+    await advance(149 * 60_000, 60_000);
+    expect(endless.hook.result.current.apply.state.stage).toBe("running");
+    await advance(2 * 60_000, 10_000);
+    expect(endless.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+    endless.hook.unmount();
+
+    sessionStorage.clear();
+    mock = createSimulationAssumptionMock({ outcome: "success", delayMs: 0 });
+    adapter = { ...mock, getRun: runFinishingAt(140 * 60_000) };
+    const slow = await started(renderFlow());
+    run(slow, EDIT_COST);
+    await advance(139 * 60_000, 60_000);
+    await advance(2 * 60_000, 500);
+    expect(slow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("Run 조회 요청이 응답하지 않아도 150분이 지나면 계산 단계 실패이고 다시 누를 수 있다", async () => {
+    let getRunCalls = 0;
+    adapter = { ...mock, getRun: (runId, ctx) => (++getRunCalls >= 2 ? new Promise(() => {}) : mock.getRun(runId, ctx)) };
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(149 * 60_000, 60_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("running");
+    await advance(2 * 60_000, 10_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{ status: "done" }, { status: "failed" }, { status: "pending" }] });
+    const patches = bodiesOf("updateVariables").length;
+    run(flow, EDIT_COST);
+    expect(bodiesOf("updateVariables").length).toBe(patches + 1);
+  });
+
+  it("150분이 지난 이어받기 기록도 한 번은 물어, 서버가 끝냈으면 끝냄으로 보인다", async () => {
+    const longAgo = Date.now() - 3 * 60 * 60_000;
+    sessionStorage.setItem(
+      CHECKPOINT_KEY,
+      JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: longAgo, phase: "run", runId: "run-1", applyMs: 1_000, computeStartedAt: longAgo + 1_000 }),
+    );
+    adapter = { ...mock, getRun: (runId) => Promise.resolve({ ok: true as const, data: { runId, status: "SUCCESS" as const, savedStateId: "saved-mock-1" } }) };
+
+    const flow = renderFlow();
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply).toMatchObject({ state: { stage: "done" }, savedStateId: "saved-mock-1" });
+  });
+
+  it("150분이 지난 이어받기 기록의 조회가 조금 늦게 답해도 기다려 끝냄으로 보인다", async () => {
+    const longAgo = Date.now() - 3 * 60 * 60_000;
+    sessionStorage.setItem(
+      CHECKPOINT_KEY,
+      JSON.stringify({ v: 1, scenarioId: "s1", idempotencyKey: "k-1", name: null, applyStartedAt: longAgo, phase: "run", runId: "run-1", applyMs: 1_000, computeStartedAt: longAgo + 1_000 }),
+    );
+    adapter = {
+      ...mock,
+      getRun: (runId) =>
+        new Promise((resolve) => setTimeout(() => resolve({ ok: true as const, data: { runId, status: "SUCCESS" as const, savedStateId: "saved-mock-1" } }), 1_000)),
+    };
+
+    const flow = renderFlow();
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply).toMatchObject({ state: { stage: "done" }, savedStateId: "saved-mock-1" });
+  });
+
+  it("진행 중에 다시 누르면 무시하고, 끝난 뒤 다시 누르면 새 key 로 다시 시작한다", async () => {
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(bodiesOf("updateVariables")).toHaveLength(1);
+
+    flow.picker.listed = ["saved-mock-1", "saved-mock-2"];
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: 4 }));
+    await advance(10_000);
+
+    const keys = bodiesOf("saveRun").map((body) => (body as { idempotencyKey: string }).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("화면을 떠나면 조회를 멈춘다", async () => {
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advanceUntil("getRun");
+
+    flow.hook.unmount();
+    const after = mock.calls.length;
+    await advance(60_000);
+
+    expect(mock.calls.length).toBe(after);
+  });
+
+  it.each([
+    ["반영 조회 중", "getBinding"],
+    ["Run 조회 중", "getRun"],
+  ] as const)("%s 떠났다 돌아오면 같은 id 로 이어서 조회하고 가정을 다시 저장하지 않는다", async (_name, polling) => {
+    const first = await started();
+    run(first, EDIT_COST);
+    await advanceUntil(polling);
+    first.hook.unmount();
+    expect(JSON.parse(sessionStorage.getItem(CHECKPOINT_KEY) ?? "null")).toMatchObject({ v: 1, scenarioId: "s1" });
+
+    const second = renderFlow();
+    await advance(10_000);
+
+    expect(bodiesOf("updateVariables")).toHaveLength(1);
+    expect(bodiesOf("saveRun")).toHaveLength(1);
+    expect(second.hook.result.current.apply).toMatchObject({ state: { stage: "done" }, savedStateId: "saved-mock-1" });
+  });
+
+  it("저장 실행 응답 전에 떠났다 돌아오면 같은 key 로 다시 보내 같은 Run 을 이어 본다", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    adapter = {
+      ...mock,
+      saveRun: async (scenarioId, body, ctx) => {
+        const answer = mock.saveRun(scenarioId, body, ctx);
+        if (bodiesOf("saveRun").length === 1) await held;
+        return answer;
+      },
+    };
+    const first = await started();
+    run(first, EDIT_COST);
+    await advance(5_000);
+    expect(bodiesOf("saveRun")).toHaveLength(1);
+    first.hook.unmount();
+    release();
+
+    const second = renderFlow();
+    await advance(10_000);
+
+    const keys = bodiesOf("saveRun").map((body) => (body as { idempotencyKey: string }).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(new Set(mock.calls.filter((call) => call.request === "getRun").map((call) => call.runId))).toEqual(new Set(["run-1"]));
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("저장소를 쓸 수 없어도 끝까지 간다", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("SecurityError");
+    });
+    const flow = await started();
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it.each([
+    ["버전이 다른 기록", { v: 0, scenarioId: "s1", phase: "run", runId: "run-9" }],
+    ["다른 시나리오의 기록", { v: 1, scenarioId: "s2", phase: "run", runId: "run-9" }],
+    ["모양이 틀린 기록", "{not json"],
+  ])("%s 은 버리고 idle 이다", async (_name, record) => {
+    sessionStorage.setItem(CHECKPOINT_KEY, typeof record === "string" ? record : JSON.stringify(record));
+
+    const flow = renderFlow();
+    await advance(1_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "idle" });
+    expect(requests()).not.toContain("getRun");
+    expect(sessionStorage.getItem(CHECKPOINT_KEY)).toBeNull();
+  });
+
+  it("진행 중에 시나리오를 바꾸면 새 시나리오는 idle 이고, 돌아오면 이어받는다", async () => {
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advanceUntil("getRun");
+
+    flow.hook.rerender({ scenarioId: "s2" });
+    await advance(0);
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "idle" });
+    const runPolls = mock.calls.filter((call) => call.request === "getRun").length;
+    await advance(10_000);
+    expect(mock.calls.filter((call) => call.request === "getRun")).toHaveLength(runPolls);
+
+    flow.hook.rerender({ scenarioId: "s1" });
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("가정을 저장하는 중에 시나리오를 바꿨다 돌아오면 idle 이고 다시 누를 수 있다", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    adapter = {
+      ...mock,
+      updateVariables: async (scenarioId, body, ctx) => {
+        if (bodiesOf("updateVariables").length === 0) await held;
+        return mock.updateVariables(scenarioId, body, ctx);
+      },
+    };
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advance(0);
+    expect(flow.hook.result.current.apply.state.stage).toBe("running");
+
+    flow.hook.rerender({ scenarioId: "s2" });
+    await advance(0);
+    flow.hook.rerender({ scenarioId: "s1" });
+    release();
+    await advance(1_000);
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "idle" });
+    expect(requests()).not.toContain("requestBinding");
+
+    // 끊기 전에 나간 PATCH 는 서버에 반영됐다 — 다시 누르면 새로 시작하고, 옛 revision 이라 conflict 로 알린다
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(bodiesOf("updateVariables")).toHaveLength(2);
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "conflict" });
+  });
+
+  it("숫자 대상에 숫자가 아닌 값이면 요청을 보내지 않고 값 오류로 끝난다", async () => {
+    const flow = await started();
+    const before = mock.calls.length;
+
+    run(flow, { updated: [{ variableId: "variable-cost", method: "set", value: "abc" }], created: [] });
+    await advance(1_000);
+
+    expect(mock.calls.length).toBe(before);
+    expect(flow.hook.result.current.apply.state).toEqual({
+      stage: "failed",
+      steps: [
+        { key: "apply", status: "pending" },
+        { key: "compute", status: "pending" },
+        { key: "refresh", status: "pending" },
+      ],
+      message: "값을 숫자로 적어 주세요.",
+    });
+  });
+
+  it("시나리오를 고르지 않았으면 아무것도 하지 않는다", async () => {
+    const flow = renderFlow(null);
+    await advance(0);
+
+    run(flow, EDIT_COST);
+    await advance(1_000);
+
+    expect(flow.hook.result.current.apply.state).toEqual({ stage: "idle" });
+    expect(mock.calls).toEqual([]);
+  });
+
+  it("연결되지 않은 요청부면 서버를 부르지 않고 안내 없는 실패로 끝난다", async () => {
+    adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
+    const flow = renderFlow();
+    await advance(0);
+
+    run(flow, { updated: [], created: [] });
+    await advance(1_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", message: null });
+    expect(flow.hook.result.current.apply.error?.message).toBe("다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.");
+  });
+});

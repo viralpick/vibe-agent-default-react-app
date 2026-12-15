@@ -34,7 +34,18 @@ export enum PostMessageType {
   BACK = "BACK",
   /** 샌드박스 -> 호스트 FE: 사용자가 앱 안에서 입력했다. 호스트가 로그인 세션 갱신 판단에 쓴다 (AOS-8725) */
   USER_ACTIVITY = "USER_ACTIVITY",
+  /** 샌드박스 -> 호스트 FE: 앱 화면에서 시뮬레이션 시나리오를 골랐다. 호스트가 Ask 질문의 대상 시나리오로 쓴다 (AOS-9764) */
+  SIMULATION_SCENARIO_SELECTED = "simulation.scenarioSelected",
 }
+
+/**
+ * 앱 화면에서 고른 시뮬레이션 시나리오. 식별자만 싣는다 — 토큰 · 사용자 정보를 싣지 않는다.
+ * scenarioId 가 null 이면 선택 없음이다(선택을 비움 · 시나리오를 고르지 않는 화면으로 이동 · 페이지를 내림) — 호스트는 보관한 선택을 지운다
+ */
+export type SimulationScenarioSelectedPayload = { type: PostMessageType.SIMULATION_SCENARIO_SELECTED } & (
+  | { scenarioId: string; ruleSetId: string }
+  | { scenarioId: null; ruleSetId: null }
+);
 
 /**
  * 인증 토큰 메시지 페이로드
