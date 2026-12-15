@@ -574,10 +574,13 @@ export function useApplyAssumptions(
       // 다시 누른 것은 계산을 새로 기다리겠다는 뜻이라 상한은 지금부터 잰다 — 옛 시작 시각이면 상한을 이미 넘겨 곧바로 실패한다.
       // 새 시각을 기록에도 남기고 응답 없음 표시는 지워, 응답 전에 떠났다 돌아오면 마운트가 같은 상한으로 이어받는다.
       // 가정을 고쳤으면 옛 저장 실행은 버리고 고친 값으로 처음부터 한다 — 이어받으면 고친 값이 보내지지 않은 채 끝남을 보인다
-      // 고쳤는지는 그 실행이 보낸 편집과 견준다. 화면의 가정은 다시 읽기가 실패했거나 돌아오기 전이면 저장 전 값이라 같은 편집도 고친 것으로 보인다
+      // 고쳤는지는 그 실행이 보낸 편집과 견준다. 화면의 가정은 다시 읽기가 실패했거나 돌아오기 전이면 저장 전 값이라 같은 편집도 고친 것으로 보인다.
+      // 편집이 비어 있으면 고치지 않은 것이다 — 다시 연 화면은 편집 상태가 없고, 보낸 편집은 이미 서버 가정이다
       const unanswered = recall(key, scenarioId);
+      const noEdits = change.updated.length === 0 && change.created.length === 0;
       const edited =
-        unanswered?.sentChange === undefined ? hasAssumptionChanges(change, current.variables) : changeFingerprint(change) !== unanswered.sentChange;
+        !noEdits &&
+        (unanswered?.sentChange === undefined ? hasAssumptionChanges(change, current.variables) : changeFingerprint(change) !== unanswered.sentChange);
       if (unanswered?.phase === "saving" && unanswered.unanswered === true && !edited) {
         const resumed: ApplyCheckpoint = { ...unanswered, unanswered: undefined, computeStartedAt: Date.now() };
         remember(key, resumed);

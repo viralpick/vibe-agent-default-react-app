@@ -941,6 +941,31 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(second.hook.result.current.apply.state.stage).toBe("done");
   });
 
+  it("응답 없이 끊긴 저장 실행 뒤 다시 연 화면은 편집이 비어 있어도, 고치지 않고 누르면 같은 key 로 이어받는다", async () => {
+    const sent: unknown[] = [];
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const first = await started();
+    run(first, EDIT_COST);
+    await advance(10_000);
+    first.hook.unmount();
+
+    // 다시 연 화면은 편집 상태가 없다 — 고친 값은 이미 서버 가정이라 넘기는 편집이 비어 있다
+    const second = await started(renderFlow());
+    run(second, { updated: [], created: [] }, null);
+    await advance(10_000);
+
+    expect(bodiesOf("updateVariables")).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+  });
+
   it("응답 없이 끊긴 저장 실행 뒤 화면을 다시 열고 가정을 고쳐 누르면, 고친 값을 새 key 로 처음부터 적용한다", async () => {
     const sent: { idempotencyKey: string }[] = [];
     adapter = {
