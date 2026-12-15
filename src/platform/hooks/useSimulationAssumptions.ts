@@ -4,6 +4,7 @@ import { ASSUMPTION_TEXT } from "@/platform/components/simulation/assumptionText
 import {
   applyStateOf,
   applySteps,
+  changeFingerprint,
   hasAssumptionChanges,
   toAssumptionRequests,
   toSimulationAssumptionCandidates,
@@ -202,9 +203,12 @@ interface CheckpointBase {
   idempotencyKey: string;
   name: string | null;
   applyStartedAt: number;
+  /** 이 흐름이 보낸 편집(`changeFingerprint`). 응답 없이 끊긴 뒤 다시 누를 때 이것과 견줘 고쳤는지 본다 — 화면의 가정은 다시 읽기 전 값일 수 있다.
+   *  이전 빌드가 남긴 기록에는 없고, 그때는 화면의 가정과 견준다 */
+  sentChange?: string;
 }
 
-/** 같은 탭에서 화면을 다시 열면 이어받을 진행 위치. 반영 접수 뒤부터 남긴다 */
+/** 같은 탭에서 화면을 다시 열면 이어받을 진행 위치. 반영 접수 뒤부터 남긴다. 응답 없이 끝난 저장 실행(`unanswered`)만은 다시 열 때 이어받지 않고 다시 누를 때 이어받는다 */
 type ApplyCheckpoint = CheckpointBase &
   (
     | { phase: "binding"; bindingId: string }
@@ -347,8 +351,8 @@ async function writeAssumptions(start: ApplyStart, flow: ApplyFlow): Promise<App
 /** 가정 저장 → 반영 → 저장 실행 → Run → 새로 고침. 반영 접수 뒤로는 진행 위치를 남겨, 화면을 다시 열면 그 위치부터 이어 간다 */
 async function proceed(from: ApplyStart | ApplyCheckpoint, flow: ApplyFlow): Promise<FlowResult | typeof ABORTED> {
   const ctx = { tenantId: flow.tenantId, signal: flow.signal };
-  const { idempotencyKey, name, applyStartedAt, scenarioId } = from;
-  const base: CheckpointBase = { v: CHECKPOINT_VERSION, scenarioId, idempotencyKey, name, applyStartedAt };
+  const { idempotencyKey, name, applyStartedAt, scenarioId, sentChange } = from;
+  const base: CheckpointBase = { v: CHECKPOINT_VERSION, scenarioId, idempotencyKey, name, applyStartedAt, sentChange };
   const timing: ApplyTiming = {};
   let step: AssumptionApplyStepKey = "apply";
   const end = (outcome: ApplyOutcome): FlowResult => ({ outcome, timing, savedStateId: null, keepCheckpoint: false });
@@ -570,8 +574,11 @@ export function useApplyAssumptions(
       // 다시 누른 것은 계산을 새로 기다리겠다는 뜻이라 상한은 지금부터 잰다 — 옛 시작 시각이면 상한을 이미 넘겨 곧바로 실패한다.
       // 새 시각을 기록에도 남기고 응답 없음 표시는 지워, 응답 전에 떠났다 돌아오면 마운트가 같은 상한으로 이어받는다.
       // 가정을 고쳤으면 옛 저장 실행은 버리고 고친 값으로 처음부터 한다 — 이어받으면 고친 값이 보내지지 않은 채 끝남을 보인다
+      // 고쳤는지는 그 실행이 보낸 편집과 견준다. 화면의 가정은 다시 읽기가 실패했거나 돌아오기 전이면 저장 전 값이라 같은 편집도 고친 것으로 보인다
       const unanswered = recall(key, scenarioId);
-      if (unanswered?.phase === "saving" && !hasAssumptionChanges(change, current.variables)) {
+      const edited =
+        unanswered?.sentChange === undefined ? hasAssumptionChanges(change, current.variables) : changeFingerprint(change) !== unanswered.sentChange;
+      if (unanswered?.phase === "saving" && unanswered.unanswered === true && !edited) {
         const resumed: ApplyCheckpoint = { ...unanswered, unanswered: undefined, computeStartedAt: Date.now() };
         remember(key, resumed);
         start(resumed);
@@ -582,12 +589,15 @@ export function useApplyAssumptions(
         setView({ key, state: { stage: "failed", steps: applySteps({}), message: requests.message }, savedStateId: null });
         return;
       }
+      // 새로 시작하면 남은 기록을 바로 버린다 — 반영 접수 전에 떠났다 돌아와도 옛 저장 실행을 이어받지 않는다
+      forget(key);
       start({
         v: CHECKPOINT_VERSION,
         scenarioId,
         idempotencyKey: generateNonce(),
         name,
         applyStartedAt: Date.now(),
+        sentChange: changeFingerprint(change),
         phase: "write",
         requests,
         expectedVariableRevision,

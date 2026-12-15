@@ -233,8 +233,23 @@ export function hasAssumptionChanges(change: AssumptionChange, assumptions: read
   return change.updated.some((edit) => {
     const declaration = assumptions.find((assumption) => assumption.id === edit.variableId)?.declaration;
     if (!declaration) return true;
-    return OPERATION[edit.method] !== declaration.operation || requestValue(edit.value, edit.method, declaration.valueKind === "DECIMAL") !== declaration.value;
+    return OPERATION[edit.method] !== declaration.operation || !sameValue(requestValue(edit.value, edit.method, declaration.valueKind === "DECIMAL"), declaration.value);
   });
+}
+
+/** 편집을 견줄 수 있는 글자로 만든다. 값은 앞뒤 공백과 비율의 "%" 를 떼어, 같은 뜻의 입력이 같은 글자가 된다 */
+export function changeFingerprint(change: AssumptionChange): string {
+  const value = (text: string, method: AssumptionMethod) => (method === "percent" ? text.trim().replace(/%$/, "") : text.trim());
+  return JSON.stringify({
+    updated: change.updated.map((edit) => [edit.variableId, edit.method, value(edit.value, edit.method)]),
+    created: change.created.map((edit) => [edit.candidateId, edit.method, value(edit.value, edit.method)]),
+  });
+}
+
+// 서버는 같은 값을 다른 모양으로 돌려줄 수 있다(참/거짓을 true 로, 숫자를 "10.50" 으로) — 요청 값의 모양에 맞춰 견준다
+function sameValue(requested: unknown, server: unknown): boolean {
+  if (typeof requested === "number") return Number(server) === requested;
+  return typeof requested === "string" && String(server) === requested;
 }
 
 const UNSUPPORTED: AssumptionRequests = { ok: false, message: null };

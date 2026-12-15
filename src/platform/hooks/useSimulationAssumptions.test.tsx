@@ -789,6 +789,70 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
     expect(sessionStorage.getItem(CHECKPOINT_KEY)).toBeNull();
   });
 
+  it("응답 없이 끊긴 뒤 가정 다시 읽기도 실패해 화면에 옛 값이 남아도, 같은 편집으로 다시 누르면 같은 key 로 이어받는다", async () => {
+    const sent: { idempotencyKey: string }[] = [];
+    let reads = 0;
+    adapter = {
+      ...mock,
+      getVariables: (scenarioId, ctx) => {
+        reads += 1;
+        return reads === 1 ? mock.getVariables(scenarioId, ctx) : Promise.reject(new Error("offline"));
+      },
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+    };
+    const flow = await started();
+    run(flow, EDIT_COST);
+    await advance(10_000);
+    expect(flow.hook.result.current.apply.state.stage).toBe("failed");
+    expect(reads).toBeGreaterThan(1);
+
+    run(flow, EDIT_COST);
+    await advance(10_000);
+
+    expect(bodiesOf("updateVariables")).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].idempotencyKey).toBe(sent[0].idempotencyKey);
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+  });
+
+  it("끊긴 저장 실행 뒤 고쳐 눌러 새로 시작하면 옛 기록을 곧바로 버려, 반영 접수 전에 떠났다 돌아와도 옛 저장 실행을 이어받지 않는다", async () => {
+    const sent: { idempotencyKey: string }[] = [];
+    let bindings = 0;
+    adapter = {
+      ...mock,
+      saveRun: (scenarioId, body, ctx) => {
+        sent.push(body);
+        return sent.length === 1 ? Promise.resolve(failure(null)) : mock.saveRun(scenarioId, body, ctx);
+      },
+      requestBinding: (scenarioId, ctx) => {
+        bindings += 1;
+        return bindings === 2 ? new Promise(() => {}) : mock.requestBinding(scenarioId, ctx);
+      },
+    };
+    const first = await started();
+    run(first, EDIT_COST);
+    await advance(10_000);
+    expect(first.hook.result.current.apply.state.stage).toBe("failed");
+
+    const editedAgain: AssumptionChange = { updated: [{ variableId: "variable-cost", method: "percent", value: "20" }], created: [] };
+    act(() => first.hook.result.current.apply.run(editedAgain, { name: null, expectedVariableRevision: first.hook.result.current.assumptions.revision ?? -1 }));
+    await advance(1_000);
+    expect(bindings).toBe(2);
+    first.hook.unmount();
+
+    const second = await started(renderFlow());
+    expect(second.hook.result.current.apply.state.stage).toBe("idle");
+    act(() => second.hook.result.current.apply.run(editedAgain, { name: null, expectedVariableRevision: second.hook.result.current.assumptions.revision ?? -1 }));
+    await advance(10_000);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].idempotencyKey).not.toBe(sent[0].idempotencyKey);
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+  });
+
   it("저장소를 쓸 수 없으면 응답 없이 끊긴 저장 실행 뒤 다시 누를 때 새 key 로 처음부터 한다", async () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("SecurityError");
