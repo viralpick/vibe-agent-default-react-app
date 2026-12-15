@@ -91,8 +91,8 @@ describe("toSimulationAssumptions — 서버 변수를 카드 글로", () => {
 describe("toSimulationAssumptionCandidates — 더할 수 있는 칸", () => {
   it("편집할 수 있는 속성만 대상 글 · 방법과 함께 내보낸다", () => {
     expect(toSimulationAssumptionCandidates(CATALOG)).toEqual([
-      { id: "product/cost", label: "제품 · 원가", objectType: "product", property: "cost", methods: ["percent", "set"] },
-      { id: "product/category", label: "제품 · 카테고리", objectType: "product", property: "category", methods: ["set"] },
+      { id: "product/cost", label: "제품 · 원가", objectType: "product", property: "cost", valueKind: "DECIMAL", methods: ["percent", "set"] },
+      { id: "product/category", label: "제품 · 카테고리", objectType: "product", property: "category", valueKind: "STRING", methods: ["set"] },
     ]);
   });
 });
@@ -174,6 +174,35 @@ describe("toAssumptionRequests — 편집 값을 요청 본문으로", () => {
     expect(requests).toEqual({ ok: false, message: "값을 숫자로 적어 주세요." });
   });
 
+  describe("참 · 거짓 대상", () => {
+    const catalog: VariableCandidateCatalog = {
+      objects: [{ objectType: "product", displayName: "제품", properties: [{ name: "on_sale", displayName: "할인", valueKind: "BOOLEAN", editable: true }] }],
+    };
+    const context = {
+      assumptions: toSimulationAssumptions([variable({ id: "b1", property: "on_sale", operation: "SET", valueKind: "BOOLEAN", value: true, selector: [] })], catalog),
+      candidates: toSimulationAssumptionCandidates(catalog),
+      expectedVariableRevision: 3,
+    };
+
+    it("고친 값 false 를 글자가 아니라 참 · 거짓으로 싣는다 — 서버는 글자를 BOOLEAN 으로 바꾸지 않는다", () => {
+      const requests = toAssumptionRequests({ updated: [{ variableId: "b1", method: "set", value: " false " }], created: [] }, context);
+
+      expect(requests.ok && requests.update?.variables[0].value).toBe(false);
+    });
+
+    it("더한 가정의 값도 대소문자 없이 참 · 거짓으로 읽는다", () => {
+      const requests = toAssumptionRequests({ updated: [], created: [{ candidateId: "product/on_sale", method: "set", value: "TRUE" }] }, context);
+
+      expect(requests.ok && requests.declarations[0].value).toBe(true);
+    });
+
+    it.each(["yes", "", "0"])("참 · 거짓이 아닌 값(%j)이면 본문을 만들지 않고 값 오류다", (value) => {
+      const requests = toAssumptionRequests({ updated: [{ variableId: "b1", method: "set", value }], created: [] }, context);
+
+      expect(requests).toEqual({ ok: false, message: "값을 true 또는 false 로 적어 주세요." });
+    });
+  });
+
   it("고칠 수 없는 방법이나 모르는 가정이면 본문을 만들지 않는다", () => {
     const context = { assumptions, candidates, expectedVariableRevision: 3 };
 
@@ -212,6 +241,67 @@ describe("changeFingerprint — 보낸 편집을 견줄 글자", () => {
     const of = (value: string) => changeFingerprint({ updated: [{ variableId: "v1", method: "percent", value }], created: [] });
     expect(of(" 10% ")).toBe(of("10"));
     expect(of("20")).not.toBe(of("10"));
+  });
+});
+
+describe("hasAssumptionChanges — 다시 계산할 편집이 있는가", () => {
+  const assumptions = toSimulationAssumptions(
+    [variable({ value: 5 }), variable({ id: "v2", property: "category", operation: "SET", valueKind: "STRING", value: "A", selector: [] })],
+    CATALOG,
+  );
+
+  it("서버 값과 같은 방법 · 값으로만 편집했으면 바뀐 것이 없다", () => {
+    const change = {
+      updated: [
+        { variableId: "v1", method: "percent" as const, value: " 5% " },
+        { variableId: "v2", method: "set" as const, value: "A" },
+      ],
+      created: [],
+    };
+
+    expect(hasAssumptionChanges(change, assumptions)).toBe(false);
+  });
+
+  it("값이 서버 값과 다르면 바뀐 것이 있다", () => {
+    const change = { updated: [{ variableId: "v1", method: "percent" as const, value: "6" }], created: [] };
+
+    expect(hasAssumptionChanges(change, assumptions)).toBe(true);
+  });
+
+  it("가정을 더했으면 바뀐 것이 있다", () => {
+    const change = { updated: [], created: [{ candidateId: "product/cost", method: "set" as const, value: "1200" }] };
+
+    expect(hasAssumptionChanges(change, assumptions)).toBe(true);
+  });
+
+  it("방법만 바꿔도 바뀐 것이 있다", () => {
+    const change = { updated: [{ variableId: "v1", method: "set" as const, value: "5" }], created: [] };
+
+    expect(hasAssumptionChanges(change, assumptions)).toBe(true);
+  });
+
+  it("숫자로 읽히지 않는 값은 바뀐 것으로 본다 — 눌러서 값 오류 문구를 받게 한다", () => {
+    const change = { updated: [{ variableId: "v1", method: "percent" as const, value: "abc" }], created: [] };
+
+    expect(hasAssumptionChanges(change, assumptions)).toBe(true);
+  });
+
+  describe("참 · 거짓 가정은 대소문자 없이 true · false 로 읽어 견준다", () => {
+    const booleanAssumptions = toSimulationAssumptions(
+      [variable({ id: "v3", property: "active", operation: "SET", valueKind: "BOOLEAN", value: true, selector: [] })],
+      CATALOG,
+    );
+
+    it.each([
+      ["True", false],
+      [" true ", false],
+      ["false", true],
+      ["yes", true],
+    ])("서버 값 true 에 %j 를 적으면 바뀐 것: %s", (value, changed) => {
+      const change = { updated: [{ variableId: "v3", method: "set" as const, value }], created: [] };
+
+      expect(hasAssumptionChanges(change, booleanAssumptions)).toBe(changed);
+    });
   });
 });
 

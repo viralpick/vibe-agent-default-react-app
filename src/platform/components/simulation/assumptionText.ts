@@ -32,6 +32,8 @@ export const ASSUMPTION_TEXT = {
   recalculateWarning: "다시 계산하면 이 시나리오를 쓰는 모든 화면의 결과가 바뀌어요. 계산은 몇 분 걸려요.",
   recalculateRunning: "다시 계산 중",
   recalculateLocked: "실행 권한이 있는 사람만 다시 계산할 수 있어요.",
+  // 서버 값과 다른 가정이 없으면 버튼을 잠근다. 서버는 같은 가정으로도 새 저장본을 만들기 때문이다 (AOS-9766)
+  recalculateUnchanged: "바꾼 가정이 없어요. 가정을 고치면 다시 계산할 수 있어요.",
   addAssumption: "가정 추가",
   candidatePlaceholder: "바꿀 대상을 고르세요",
   methodPlaceholder: "방법을 고르세요",
@@ -39,12 +41,15 @@ export const ASSUMPTION_TEXT = {
   failedFallback: "다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.",
   // 숫자 대상에 숫자로 읽히지 않는 값을 적으면 요청을 보내지 않고 이 문구로 끝낸다 (AOS-9764)
   valueNotNumber: "값을 숫자로 적어 주세요.",
+  // 참 · 거짓 대상에 true · false 가 아닌 값을 적으면 요청을 보내지 않고 이 문구로 끝낸다 (AOS-9766)
+  valueNotBoolean: "값을 true 또는 false 로 적어 주세요.",
   // 저장 실행 · 계산은 끝나 저장본이 생긴 뒤다. 다시 계산을 누르게 하지 않는다
   refreshFailedFallback: "계산은 끝났어요. 화면을 새로 고쳐 결과를 확인해 주세요.",
   outcome: {
     conflict: "다른 사람이 먼저 가정을 바꿨어요. 바뀐 가정을 확인한 뒤 다시 계산해 주세요.",
     forbidden: "다시 계산할 권한이 없어요. 실행 권한은 관리자에게 요청해 주세요.",
-    no_changes: "바뀐 가정이 없어 새로 계산하지 않았어요.",
+    // 서버는 가정이 같아도 다시 계산한다. NO_CHANGES 는 바꾼 가정이 닿는 계산(Rule)이 없을 때만 온다 (AOS-9766)
+    no_changes: "이번에 바꾼 가정을 쓰는 계산이 없어 새로 계산하지 않았어요.",
     blocked: "지금 가정으로는 계산할 수 없어요. 가정을 고친 뒤 다시 계산해 주세요.",
   },
 } as const;

@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterContext, SimulationAssumptionAdapter } from "@/platform/lib/simulationAssumption";
-import {
-  createSimulationAssumptionMock,
-  simulationAssumptionAdapter,
-  UNBOUND_SIMULATION_ASSUMPTION_ADAPTER,
-} from "./simulationAssumptionMock";
+import { createSimulationAssumptionMock } from "./simulationAssumptionMock";
 
 const ctx = (): AdapterContext => ({ tenantId: "7", signal: new AbortController().signal });
 
@@ -158,44 +154,5 @@ describe("목 어댑터 — 결과 이름마다 서버 응답을 재현한다", 
     await mock.saveRun("s1", SAVE, ctx());
 
     expect(mock.calls).toEqual([{ request: "saveRun", scenarioId: "s1", body: SAVE, tenantId: "7" }]);
-  });
-});
-
-describe("미연결 어댑터 — 게시 번들의 기본값", () => {
-  it("요청을 보내지 않고 모든 요청을 전송 실패로 답한다", async () => {
-    // apiClient(axios)는 jsdom 에서 XHR 로 보낸다 — fetch 와 XHR 둘 다 막혀 있어야 요청이 없다
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const xhrSpy = vi.spyOn(XMLHttpRequest.prototype, "open");
-    const adapter = UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
-
-    const results = await Promise.all([
-      adapter.getVariables("s1", ctx()),
-      adapter.getCandidates("s1", ctx()),
-      adapter.updateVariables("s1", { expectedVariableRevision: 1, variables: [] }, ctx()),
-      adapter.declareVariable("s1", { label: "x", objectType: "o", property: "p", operation: "SET", value: 1, selector: [] }, ctx()),
-      adapter.requestBinding("s1", ctx()),
-      adapter.getBinding("s1", "b", ctx()),
-      adapter.saveRun("s1", SAVE, ctx()),
-      adapter.getRun("r", ctx()),
-      adapter.canExecute(ctx()),
-    ]);
-
-    for (const result of results) expect(result).toMatchObject({ ok: false, status: null });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(xhrSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
-    xhrSpy.mockRestore();
-  });
-
-  it("로컬 더미 모드가 아니면 미연결 어댑터를 고른다", () => {
-    vi.stubEnv("VITE_AOS_PREVIEW", "");
-
-    expect(simulationAssumptionAdapter()).toBe(UNBOUND_SIMULATION_ASSUMPTION_ADAPTER);
-  });
-
-  it("로컬 더미 모드면 목 어댑터를 고른다", () => {
-    vi.stubEnv("VITE_AOS_PREVIEW", "mock");
-
-    expect(simulationAssumptionAdapter()).not.toBe(UNBOUND_SIMULATION_ASSUMPTION_ADAPTER);
   });
 });

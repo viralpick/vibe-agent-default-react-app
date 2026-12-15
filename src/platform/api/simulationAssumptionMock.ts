@@ -1,4 +1,4 @@
-import { isLocalMockMode, loadMockFile, showLocalMockNotice } from "@/platform/hooks/localMock";
+import { loadMockFile, showLocalMockNotice } from "@/platform/hooks/localMock";
 import type {
   AdapterContext,
   AdapterResult,
@@ -10,11 +10,9 @@ import type {
   VariableCandidateCatalog,
 } from "@/platform/lib/simulationAssumption";
 
-// 가정 hook 의 요청부 (AOS-9764).
+// 가정 hook 의 목 요청부 (AOS-9764).
 //
-// 이 티켓은 서버를 부르지 않는다. 로컬 더미 모드(`VITE_AOS_PREVIEW=mock npm run dev`)와 테스트에서는 목 어댑터가 서버 응답을
-// 재현하고, 그 밖(게시 번들 · 샌드박스 웹 프리뷰)에서는 미연결 어댑터가 요청 없이 실패로 답한다. 실제 API 어댑터는 FE-3(AOS-9766)이
-// 미연결 어댑터 자리에 넣는다.
+// 로컬 더미 모드(`VITE_AOS_PREVIEW=mock npm run dev`)와 테스트에서 서버 응답을 재현한다. 그 밖에서는 실제 API 어댑터가 서버를 부른다.
 
 /** 목 어댑터가 재현할 서버 응답 갈래 */
 export type SimulationAssumptionMockOutcome =
@@ -281,27 +279,6 @@ export function createSimulationAssumptionMock({
   };
 }
 
-const UNBOUND: AdapterResult<never> = {
-  ok: false,
-  status: null,
-  code: null,
-  message: "simulation assumption adapter is not connected",
-};
-const unbound = () => Promise.resolve(UNBOUND);
-
-/** 게시 번들의 요청부. 서버를 부르지 않고 모든 요청을 전송 실패로 답한다 */
-export const UNBOUND_SIMULATION_ASSUMPTION_ADAPTER: SimulationAssumptionAdapter = {
-  getVariables: unbound,
-  getCandidates: unbound,
-  updateVariables: unbound,
-  declareVariable: unbound,
-  requestBinding: unbound,
-  getBinding: unbound,
-  saveRun: unbound,
-  getRun: unbound,
-  canExecute: unbound,
-};
-
 /** `.cos/mocks/simulation-assumptions.json` 의 `{ outcome, delayMs }`. 없거나 모양이 틀리면 success · 1.5초 */
 async function loadMockOptions(): Promise<SimulationAssumptionMockOptions> {
   const file = (await loadMockFile(MOCK_FILE_ID).catch(() => null)) as { outcome?: unknown; delayMs?: unknown } | null;
@@ -313,7 +290,7 @@ async function loadMockOptions(): Promise<SimulationAssumptionMockOptions> {
 let localMock: SimulationAssumptionAdapter | null = null;
 
 /** 로컬 더미 모드의 목 어댑터. 첫 요청 때 더미 파일을 읽어 결과 이름을 고르고, 화면을 다시 그려도 같은 상태를 이어 쓴다 */
-function localMockAdapter(): SimulationAssumptionAdapter {
+export function localMockAdapter(): SimulationAssumptionAdapter {
   if (localMock) return localMock;
   let mock: Promise<SimulationAssumptionAdapter> | null = null;
   const ready = () => {
@@ -333,9 +310,4 @@ function localMockAdapter(): SimulationAssumptionAdapter {
     canExecute: async (...args) => (await ready()).canExecute(...args),
   };
   return localMock;
-}
-
-/** 가정 hook 이 쓰는 요청부. 로컬 더미 모드면 목, 그 밖에는 미연결이다. 게시 빌드에서는 목 분기가 번들에서 빠진다 */
-export function simulationAssumptionAdapter(): SimulationAssumptionAdapter {
-  return isLocalMockMode() ? localMockAdapter() : UNBOUND_SIMULATION_ASSUMPTION_ADAPTER;
 }

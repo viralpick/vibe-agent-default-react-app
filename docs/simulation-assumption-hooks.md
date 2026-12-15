@@ -1,39 +1,40 @@
 # 시뮬레이션 가정 hook API 연동 가이드
 
-앱 화면에서 가정을 고쳐 다시 계산하는 hook 셋은 지금 목 어댑터로만 돕니다(AOS-9764).
-실제 API 에 붙일 때(FE-3, AOS-9766)는 **어댑터 하나만 새로 만들어 `simulationAssumptionAdapter()` 가 돌려주게 하면 됩니다.**
-hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
+앱 화면에서 가정을 고쳐 다시 계산하는 hook 셋(AOS-9764)은 실제 API 어댑터로 서버를 부릅니다(AOS-9766).
+로컬 더미 모드에서만 목 어댑터가 서버 대신 답합니다. hook · 응답 해석 · 화면 문구는 어댑터와 상관없이 같습니다.
 
 | 파일 | 맡는 일 |
 | --- | --- |
 | `src/platform/lib/simulationAssumption.ts` | 서버 타입, 서버 변수 → 화면 가정, 편집 값 → 요청 본문, 응답 → 결과 대응, 어댑터 타입 |
 | `src/platform/hooks/useSimulationAssumptions.ts` | `useSimulationAssumptions` · `useSimulationCanExecute` · `useApplyAssumptions` |
-| `src/platform/api/simulationAssumptionMock.ts` | 목 어댑터, 미연결 어댑터, `simulationAssumptionAdapter()` (바꿀 곳) |
+| `src/platform/api/simulationAssumptionApi.ts` | 실제 API 어댑터(`createSimulationAssumptionApi`), 오류 변환, 요청부 고르기(`simulationAssumptionAdapter(apiClient)`) |
+| `src/platform/api/simulationAssumptionMock.ts` | 목 어댑터, 로컬 더미 모드의 목 |
 | `src/platform/components/simulation/assumptionText.ts` | Ask 패널과 같은 단계 이름 · 문구 · 대상 · 조건 글 |
 
 ## 지금 어떻게 동작하나
 
 - 로컬 더미 모드(dev 서버 + `VITE_AOS_PREVIEW=mock`)에서는 목 어댑터가 `.cos/mocks/simulation-assumptions.json` 의 `outcome` · `delayMs` 로 결과를 재현합니다. `outcome` 값은 `success` · `executedReplay` · `conflict` · `forbidden` · `forbiddenBinding` · `bindingFailed` · `noChanges` · `blocked` · `executedFailed` · `runFailed` · `publishConflict` 입니다.
-- 그 밖(게시 빌드 포함)에서는 미연결 어댑터가 요청을 보내지 않고 실패를 돌려줍니다. 가정 목록은 error, 실행 권한은 false(버튼 잠김), `run()` 은 기본 실패 문구로 끝납니다.
+- 그 밖(게시 빌드 · 샌드박스 웹 프리뷰)에서는 실제 API 어댑터가 `useApiClient()` 로 서버를 부릅니다. 토큰 · 401 재시도는 다른 hook 과 같은 클라이언트 규칙을 따릅니다.
+- 서버에 닿지 못하면(전송 오류) 가정 목록은 error, 실행 권한은 false(버튼 잠김), `run()` 은 기본 실패 문구로 끝납니다.
 
 ## hook 별로 부르는 API
 
-경로는 `agentos-backend-v2` develop 의 `ScenarioController` · `SimulationRunController` · `AuthzController` 기준입니다. 모든 요청에 `X-Tenant-Id` 를 싣습니다(`useApiClient()` 규칙). AOS-9758 구현 가이드의 API 번호(A2 · A5 ~ A14)와는 아직 대조하지 못했습니다.
+경로는 `agentos-backend-v2` develop 의 `ScenarioController` · `SimulationRunController` · `AuthzController` 기준입니다. 모든 요청에 `X-Tenant-Id` 를 싣습니다(`useApiClient()` 규칙). 번호는 AOS-9758 구현 가이드의 API 번호입니다. 일괄 수정과 새 선언 중 어느 쪽이 A8 인지는 확인하지 못했습니다.
 
-| hook | 어댑터 함수 | 메서드 · 경로 | 보내는 것 | 쓰는 응답 필드 |
-| --- | --- | --- | --- | --- |
-| `useSimulationAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | `variableRevision`, `variables[]`(`id` · `label` · `objectType` · `property` · `operation` · `valueKind` · `value` · `selector[]` · `minValue` · `maxValue` · `stepValue` · `kind`) |
-| `useSimulationAssumptions` | `getCandidates` | `GET /simulation/scenarios/{scenarioId}/variable-candidates` | — | `objects[].objectType` · `displayName`, `properties[].name` · `displayName` · `valueKind` · `editable` |
-| `useSimulationCanExecute` | `canExecute` | `GET /authz/me/can` | `resource` · `action` 쿼리. 쓰기 API 가 요구하는 `simulation.runtime` · `execute` 를 싣습니다 | `allowed`, `scope`(`ALL` 일 때만 버튼을 엽니다) |
-| `useApplyAssumptions` | `updateVariables` | `PATCH /simulation/scenarios/{scenarioId}/variables` | `expectedVariableRevision`, `variables[]`(`variableId` · `label` · `objectType` · `property` · `operation` · `value` · `selector` · 범위 힌트 · `kind`) | 성공 여부, 409 |
-| `useApplyAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | 고친 가정 없이 새 가정만 더할 때 `variableRevision` 대조 |
-| `useApplyAssumptions` | `declareVariable` | `POST /simulation/scenarios/{scenarioId}/variables` | `label` · `objectType` · `property` · `operation` · `value` · `selector: []` | 성공 여부 |
-| `useApplyAssumptions` | `requestBinding` | `POST /simulation/scenarios/{scenarioId}/variables/bindings` | — | `bindingId` · `status` |
-| `useApplyAssumptions` | `getBinding` | `GET /simulation/scenarios/{scenarioId}/variables/bindings/{bindingId}` | — | `status`(PENDING · RUNNING · SUCCEEDED · FAILED), `planHash`, `errorCode`, `errorMessage` |
-| `useApplyAssumptions` | `saveRun` | `POST /simulation/scenarios/{scenarioId}/saved-states` | `expectedVariablePlanHash`(반영 응답의 `planHash`), `idempotencyKey`(`run()` 마다 새로. 응답 없이 끊긴 저장 실행을 이어받을 때만 같은 key), `name` | `status`(BLOCKED · NO_CHANGES · EXECUTED · ACCEPTED), `runId`, `outcome`, `savedState.savedStateId`, `failureMessage` |
-| `useApplyAssumptions` | `getRun` | `GET /simulation/runs/{runId}` | — | `status`(QUEUED · RUNNING · SUCCESS · FAILED), `savedStateId`, `failureMessage` |
+| 번호 | hook | 어댑터 함수 | 메서드 · 경로 | 보내는 것 | 쓰는 응답 필드 |
+| --- | --- | --- | --- | --- | --- |
+| A5 | `useSimulationAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | `variableRevision`, `variables[]`(`id` · `label` · `objectType` · `property` · `operation` · `valueKind` · `value` · `selector[]` · `minValue` · `maxValue` · `stepValue` · `kind`) |
+| A6 | `useSimulationAssumptions` | `getCandidates` | `GET /simulation/scenarios/{scenarioId}/variable-candidates` | — | `objects[].objectType` · `displayName`, `properties[].name` · `displayName` · `valueKind` · `editable` |
+| A14 | `useSimulationCanExecute` | `canExecute` | `GET /authz/passport/status` → (`enabled: true` 일 때만) `GET /authz/me/can` | `me/can` 에 `resource` · `action` 쿼리. 쓰기 API 가 요구하는 `simulation.runtime` · `execute` 를 싣습니다 | `enabled`(꺼져 있으면 서버가 쓰기를 막지 않으므로 버튼을 엽니다), `allowed`, `scope`(`ALL` 일 때만 버튼을 엽니다) |
+| A8 · A9 | `useApplyAssumptions` | `updateVariables` | `PATCH /simulation/scenarios/{scenarioId}/variables` | `expectedVariableRevision`, `variables[]`(`variableId` · `label` · `objectType` · `property` · `operation` · `value` · `selector` · 범위 힌트 · `kind`) | 성공 여부, 409 |
+| A5 | `useApplyAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | 고친 가정 없이 새 가정만 더할 때 `variableRevision` 대조 |
+| A8 · A9 | `useApplyAssumptions` | `declareVariable` | `POST /simulation/scenarios/{scenarioId}/variables` | `label` · `objectType` · `property` · `operation` · `value` · `selector: []` | 성공 여부 |
+| A10 | `useApplyAssumptions` | `requestBinding` | `POST /simulation/scenarios/{scenarioId}/variables/bindings` | — | `bindingId` · `status` |
+| A11 | `useApplyAssumptions` | `getBinding` | `GET /simulation/scenarios/{scenarioId}/variables/bindings/{bindingId}` | — | `status`(PENDING · RUNNING · SUCCEEDED · FAILED), `planHash`, `errorCode`, `errorMessage` |
+| A12 | `useApplyAssumptions` | `saveRun` | `POST /simulation/scenarios/{scenarioId}/saved-states` | `expectedVariablePlanHash`(반영 응답의 `planHash`), `idempotencyKey`(`run()` 마다 새로. 응답 없이 끊긴 저장 실행을 이어받을 때만 같은 key), `name` | `status`(BLOCKED · NO_CHANGES · EXECUTED · ACCEPTED), `runId`, `outcome`, `savedState.savedStateId`, `failureMessage` |
+| A13 | `useApplyAssumptions` | `getRun` | `GET /simulation/runs/{runId}` | — | `status`(QUEUED · RUNNING · SUCCESS · FAILED), `savedStateId`, `failureMessage` |
 
-어댑터 함수는 reject 하지 않고 `{ ok: true, data }` 또는 `{ ok: false, status, code, message }` 를 돌려줍니다. `status` 는 HTTP 상태(전송 오류면 `null`), `code` 는 오류 본문의 코드, `message` 는 전송 오류 글(진단용)입니다. 쓰기 흐름은 `message` 를 화면에 보이지 않고 FE-1 의 고정 문구를 씁니다. 화면에 그대로 보이는 서버 문구는 반영 응답의 `errorMessage` 와 저장 실행 · Run 응답의 `failureMessage` 뿐이고, 진단 원문(`errorDetail` · `failureDetail`)은 보이지 않습니다. 함수는 reject 하지 않습니다 — reject 하면 hook 은 어느 단계였든 반영 단계 실패로 끝내고 이어받기 기록을 지웁니다.
+어댑터 함수는 reject 하지 않고 `{ ok: true, data }` 또는 `{ ok: false, status, code, message }` 를 돌려줍니다. `status` 는 HTTP 상태(전송 오류 · 중단이면 `null`), `code` 는 오류 본문의 `meta.code`(예: 403 의 `AccessDenied`), `message` 는 전송 오류 글(진단용)입니다. 실제 API 어댑터는 서버 응답 봉투(`{ meta, data }`)의 `data` 만 돌려줍니다. 403 본문의 `meta.message` 도 화면에 보이지 않습니다. 쓰기 흐름은 `message` 를 화면에 보이지 않고 FE-1 의 고정 문구를 씁니다. 화면에 그대로 보이는 서버 문구는 반영 응답의 `errorMessage` 와 저장 실행 · Run 응답의 `failureMessage` 뿐이고, 진단 원문(`errorDetail` · `failureDetail`)은 보이지 않습니다. 함수는 reject 하지 않습니다 — reject 하면 hook 은 어느 단계였든 반영 단계 실패로 끝내고 이어받기 기록을 지웁니다.
 
 조회 hook(`useSimulationAssumptions` · `useSimulationCanExecute`)은 다시 읽기가 실패하면(응답 실패 · reject) 같은 조회에서 받은 값을 남기고 `error` 입니다. 403 만 값을 비우고 `forbidden` 입니다. 저장본 목록과 같은 규칙입니다. `useSimulationCanExecute` 는 `success` 일 때만 버튼을 열어, 실패 뒤 남은 값으로 열리지 않습니다.
 
@@ -47,7 +48,7 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 | --- | --- | --- |
 | PATCH 409(`VARIABLE_REVISION_CONFLICT`), 또는 새 가정만 더할 때 GET 의 `variableRevision` 이 다름 | `conflict` | 충돌 문구만 |
 | 쓰기 API 403, 반영 FAILED + `SIMULATION_EXECUTION_NOT_PERMITTED` | `forbidden` | 권한 문구만 |
-| 저장 실행 200 `NO_CHANGES` | `no_changes` | 단계 목록(반영 끝남) 위에 문구 |
+| 저장 실행 200 `NO_CHANGES` | `no_changes` | 단계 목록(반영 끝남) 위에 문구 "이번에 바꾼 가정을 쓰는 계산이 없어 새로 계산하지 않았어요." — 가정이 같아서가 아니라 바꾼 가정이 닿는 Rule 이 없을 때 온다 |
 | 저장 실행 200 `BLOCKED` | `blocked` | 단계 목록(반영 끝남) 위에 문구 |
 | 저장 실행 202 `ACCEPTED` | 다음 단계 | Run 폴링 |
 | 저장 실행 200 `EXECUTED` + `savedState` + `outcome` 이 FAILED 아님 | 다음 단계 | 새로 고치기 |
@@ -59,6 +60,22 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 
 판정 코드는 `simulationAssumption.ts` 의 `verdictOfWrite` · `verdictOfBinding` · `verdictOfSaveRun` · `verdictOfRun` 에 있습니다.
 
+## 바꾼 가정이 없으면 버튼을 잠근다
+
+서버는 가정이 직전과 같아도 저장 실행을 받아 새 Run · 새 저장본을 만듭니다. `NO_CHANGES` 는 "재계산할 Rule 이 없음" 일 때만 옵니다. 그래서 `[다시 계산]` 버튼을 아래 순서대로 엽니다. 앱은 `recalculateAvailability(apply.state, permission.canExecute, hasAssumptionChanges(change, assumptions.variables))` 의 결과를 `RecalculateButton` 의 `availability` 로 넘깁니다(AOS-9766).
+
+| 조건 | `availability` | 화면 |
+| --- | --- | --- |
+| `apply.state.stage === "running"` | `running` | "다시 계산 중", 잠김 |
+| `!permission.canExecute` | `locked` | 잠김 · 권한 안내 |
+| `apply.state.stage === "failed"` 이고 실패한 단계가 반영(`apply`) · 계산(`compute`) | `ready` | 누를 수 있음. 저장한 가정은 실패와 무관하게 서버에 남아 편집이 서버 값과 같아지므로, 열지 않으면 같은 가정으로 다시 계산할 수 없다. 가정 저장 자체의 실패(`nothingSaved`, 서버 가정 그대로), 값 오류(요청 없이 끝남), 새로 고침(`refresh`) 실패(저장본은 이미 생김)는 이 행에 들지 않고 아래 행으로 판정한다 |
+| `!hasAssumptionChanges(change, assumptions.variables)` | `unchanged` | 잠김 · "바꾼 가정이 없어요. 가정을 고치면 다시 계산할 수 있어요." |
+| 그 밖 | `ready` | 누를 수 있음 |
+
+`hasAssumptionChanges` 는 가정을 더했거나, 고친 가정의 방법 · 값이 서버 값과 다르면 true 입니다. 값은 요청 본문과 같은 규칙(대상의 `valueKind`)으로 읽어 견주므로 `5` 와 `5%`(% 조정) · `True` 와 `true` 는 같은 값입니다. 숫자 · 참거짓으로 읽히지 않는 값은 바뀐 것으로 보아, 눌렀을 때 값 오류 문구를 받게 합니다. 다시 계산이 끝나면 가정을 다시 읽어 서버 값이 고친 값과 같아지므로 버튼은 다시 잠깁니다.
+
+**알려진 한계 — 실패 뒤 새로 고침.** 반영 · 계산 실패 뒤 버튼을 여는 판단은 화면에 남은 `apply.state` 로 합니다. 그래서 실패 뒤 페이지를 새로 고치거나 다른 화면에 갔다 오면 `apply.state` 가 비어, 반영된 가정이 서버 값과 같다는 이유로 `unchanged` 로 잠깁니다. 이때 대시보드는 실패 전 저장본을 보이고 가정 칸은 반영된 새 값을 보여 둘이 어긋납니다. 같은 가정으로 다시 계산하려면 값을 다른 값으로 바꿔 한 번 계산한 뒤, 원래 값으로 되돌려 다시 계산합니다. 편집 칸에서 바꿨다가 계산 없이 되돌리면 서버 값과 같아 버튼은 그대로 잠겨 있고, 이 방법은 저장본을 두 개 만듭니다. 서버에 남은 "반영됐지만 아직 계산되지 않은" 상태로 판정하려면 API 가 시나리오와 저장본의 Variable 계획 hash 를 내려줘야 해서 후속 티켓에서 다룹니다(AOS-9766).
+
 ## 단계 이름과 문구는 Ask 패널과 같다
 
 | 단계 key | 이름 |
@@ -67,7 +84,7 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 | `compute` | 저장 실행 · 계산 (진행 중이면 "저장 실행 · 계산 중") |
 | `refresh` | 대시보드 새로 고치기 |
 
-큰 상태는 `running` · `done` · `failed` 이고, 앱 화면에만 있는 결과로 `conflict` · `forbidden` · `no_changes` · `blocked` 를 더했습니다. 문구는 `ASSUMPTION_TEXT` 한곳에 있고, 한쪽을 바꾸면 Ask 패널도 함께 바꿉니다. 카드의 대상 글은 `{오브젝트 표시 이름} · {속성 표시 이름}`, 조건 글은 Ask 서버의 조건 단어 표(같음 · 중 하나 · 초과 · 이상 · 미만 · 이하 · `a~b 사이`)를 따릅니다.
+큰 상태는 `running` · `done` · `failed` 이고, 앱 화면에만 있는 결과로 `conflict` · `forbidden` · `no_changes` · `blocked` 를 더했습니다. 문구는 `ASSUMPTION_TEXT` 한곳에 있고, 한쪽을 바꾸면 Ask 패널도 함께 바꿉니다. 지금은 `no_changes` 문구 하나가 다릅니다 — 이 화면은 "이번에 바꾼 가정을 쓰는 계산이 없어 새로 계산하지 않았어요." 로 고쳤고, Ask 패널(agent-app)은 아직 "바뀐 가정이 없어 다시 계산하지 않았습니다." 입니다. Ask 패널 쪽은 후속 작업에서 맞춥니다(AOS-9766). 카드의 대상 글은 `{오브젝트 표시 이름} · {속성 표시 이름}`, 조건 글은 Ask 서버의 조건 단어 표(같음 · 중 하나 · 초과 · 이상 · 미만 · 이하 · `a~b 사이`)를 따릅니다.
 
 ## 앱 → 콘솔 이벤트
 
@@ -105,13 +122,14 @@ hook · 응답 해석 · 화면 문구는 바꾸지 않습니다.
 - 저장 실행에는 반영 응답의 `planHash` 를 `expectedVariablePlanHash` 로, `run()` 마다 새로 만든 `idempotencyKey` 를 싣습니다. 이어받기(떠났다 다시 마운트 · 응답 없이 끊긴 저장 실행 뒤 `run()`)는 같은 key 를 다시 보내 같은 Run 을 받습니다.
 - 완료는 Run `SUCCESS` + `savedStateId` 로만 판단합니다. Run 은 계산이 끝나도 공개가 남아 있으면 `RUNNING` 이고, 공개 충돌은 `FAILED` + `PUBLISH_CONFLICT` 입니다.
 
-## FE-3 에서 확인할 것
+## dev 에서 확인할 것
 
-- 권한 기능이 꺼진 환경에서 `/authz/me/can` 이 passport 없음으로 401 을 주면 버튼이 잠깁니다. 쓰기 API 는 그 환경에서 통과시키므로, 401 을 "판정 불가 → 잠그지 않음" 으로 볼지 정합니다.
-- AOS-9760 머지 전 서버는 권한 부족 반영을 `VARIABLE_BINDING_UNRESOLVABLE` 로 끝냅니다. 그때까지 권한 부족 반영은 `forbidden` 이 아니라 `failed` 로 보입니다.
+- 권한 기능이 꺼진 환경은 `/authz/passport/status` 의 `enabled: false` 로 알아보고 버튼을 엽니다. 켜진 환경에서 `/authz/me/can` 이 401 이면 버튼이 잠깁니다.
+- AOS-9760 은 백엔드 develop 에 머지됐습니다. 그 전 서버가 떠 있는 환경은 권한 부족 반영을 `VARIABLE_BINDING_UNRESOLVABLE` 로 끝내므로, 거기서는 권한 부족 반영이 `forbidden` 이 아니라 `failed` 로 보입니다.
 - Ask 서버는 `errorCode` 가 `REQUESTER_PASSPORT_` 로 시작할 때 권한 실패로 봅니다. AOS-9760 의 `SIMULATION_EXECUTION_NOT_PERMITTED` 를 Ask 쪽도 권한 실패로 볼지 맞춥니다.
-- DECIMAL 값은 지금 JSON 숫자로 보냅니다. 문자열로 보내야 정밀도가 지켜지는지, 서버가 문자열을 받는지 확인하지 못했습니다.
-- BOOLEAN · TIMESTAMP 값은 칸에 적힌 글자 그대로(`"true"`, `"2026-12-14T00:00:00Z"`) 문자열로 보냅니다. 서버가 이 모양을 받는지 확인하지 못했습니다. 거절하면 안내 없는 `failed`(apply) 로 보입니다.
+- 값은 대상의 `valueKind` 로 읽어 보냅니다. DECIMAL 은 JSON 숫자, BOOLEAN 은 `true` · `false`(대소문자 없이 읽음), STRING · TIMESTAMP 는 칸에 적힌 글자 그대로(TIMESTAMP 는 `2027-01-01` 같은 ISO 글)입니다. 서버는 값을 암묵 변환하지 않아 BOOLEAN 에 글자 `"false"` 를 보내면 400 `OVERLAY_VALUE_TYPE_MISMATCH` 입니다. 백엔드 develop 로컬 스택에서 네 종류 모두 PATCH 200 을 확인했습니다(AOS-9766).
+- BOOLEAN 칸에 `true` · `false` 가 아닌 값을 적으면 요청을 보내지 않고 "값을 true 또는 false 로 적어 주세요." 로 끝냅니다.
+- DECIMAL 을 문자열로 보내야 정밀도가 지켜지는지는 확인하지 못했습니다.
 - 409 본문에서 `VARIABLE_REVISION_CONFLICT` 가 어느 필드(`meta.code` 등)로 오는지 확인하지 못했습니다. 지금은 PATCH 의 409 를 모두 `conflict` 로 봅니다.
 - Run 최대 시간(140분)의 서버 근거를 찾지 못했습니다. 폴링 상한 150분이 맞는지 시뮬레이션 실행기 쪽에 확인합니다.
 - `done` 의 "기준값과 달라진 칸" 요약에 쓸 값이 이 흐름의 응답에 없습니다. 지금은 요약 문장 없이 접힌 단계만 보입니다.
