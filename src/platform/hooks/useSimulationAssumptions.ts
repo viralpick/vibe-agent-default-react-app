@@ -461,7 +461,7 @@ export interface UseApplyAssumptionsOptions {
   /** 다시 계산할 시나리오. null 이나 빈 문자열이면 run 은 아무것도 하지 않는다 */
   scenarioId: string | null | undefined;
   /** 같은 시나리오의 저장본 목록. 계산이 끝나면 다시 읽고, 새 저장본이 보여야 끝난다 */
-  picker: Pick<SimulationSavedStatePicker, "savedStates" | "status" | "refetch">;
+  picker: Pick<SimulationSavedStatePicker, "savedStates" | "status" | "refetch"> & Partial<Pick<SimulationSavedStatePicker, "select">>;
   /**
    * 같은 시나리오의 가정. 편집 값을 요청으로 옮길 서버 값이 여기 있고, 끝나면 다시 읽는다.
    * variablePlanHash 가 있으면 현재 저장본과 견줘, 반영됐지만 계산되지 않은 가정을 idle 의 uncomputed 로 알린다

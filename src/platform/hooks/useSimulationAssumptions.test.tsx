@@ -270,10 +270,21 @@ function summary(id: string): SimulationSavedStateSummary {
 
 /**
  * 앱 화면처럼 가정 hook · 저장본 목록 · 다시 계산 hook 을 함께 쓴다. 저장본 목록은 refetch 때 picker.listed 로 바뀐다.
- * pollList 는 화면이 30초마다 목록을 따로 다시 읽는 것을 흉내 낸다 — 다시 계산 흐름의 refetch 로 세지 않는다
+ * pollList 는 화면이 30초마다 목록을 따로 다시 읽는 것을 흉내 낸다 — 다시 계산 흐름의 refetch 로 세지 않는다.
+ * selectable 이면 picker 에 select 를 싣는다 — 처음에는 옛 저장본을 고른 드롭다운이고, 부른 값은 picker.selects 에 쌓인다
  */
-function renderFlow(initialScenarioId: string | null = "s1") {
-  const picker = { listed: ["saved-mock-1"], status: "success" as SimulationResultStatus, refetches: 0 };
+function renderFlow(initialScenarioId: string | null = "s1", { selectable = false }: { selectable?: boolean } = {}) {
+  const picker = {
+    listed: ["saved-mock-1"],
+    status: "success" as SimulationResultStatus,
+    refetches: 0,
+    chosen: "saved-old" as string | null,
+    selects: [] as (string | null)[],
+  };
+  const select = (savedStateId: string | null) => {
+    picker.selects.push(savedStateId);
+    picker.chosen = savedStateId;
+  };
   const stages: string[] = [];
   let listNow: () => void = () => {};
   const hook = renderHook(
@@ -292,6 +303,7 @@ function renderFlow(initialScenarioId: string | null = "s1") {
             picker.refetches += 1;
             setSavedStates(picker.listed.map(summary));
           },
+          select: selectable ? select : undefined,
         },
       });
       const { state } = apply;
