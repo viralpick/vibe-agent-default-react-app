@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSimulationAssumptionMock,
   type SimulationAssumptionMockOutcome,
 } from "@/platform/api/simulationAssumptionMock";
 import { useApplyAssumptions, useSimulationAssumptions, useSimulationCanExecute } from "@/platform/hooks/useSimulationAssumptions";
-import type { SimulationSavedStateSummary } from "@/platform/hooks/useSimulationResult";
+import { useSimulationSavedStates, type SimulationSavedStateSummary } from "@/platform/hooks/useSimulationResult";
 import { hasAssumptionChanges, type SimulationAssumptionAdapter } from "@/platform/lib/simulationAssumption";
 import type { AssumptionMethod } from "./assumptionText";
 import { AssumptionApplyStatus } from "./AssumptionApplyStatus";
@@ -17,6 +17,31 @@ import { RecalculateButton, recalculateAvailability } from "./RecalculateButton"
 
 let adapter: SimulationAssumptionAdapter;
 vi.mock("@/platform/api/simulationAssumptionApi", () => ({ simulationAssumptionAdapter: () => adapter }));
+// 저장본 고르기 hook 이 읽는 목록 — 서버의 저장본 목록(server.savedStates)을 목록 응답 모양으로 돌려준다
+const listClient = {
+  get: (path: string) =>
+    path === "/simulation/saved-states"
+      ? Promise.resolve({ data: { data: { savedStates: server.savedStates.map(catalogItemOf) } } })
+      : Promise.reject(new Error(`예상하지 않은 조회 ${path}`)),
+};
+vi.mock("@/platform/api/api.client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/api/api.client")>()),
+  useApiClient: () => listClient,
+}));
+
+function catalogItemOf(item: SimulationSavedStateSummary) {
+  return {
+    savedStateId: item.id,
+    savedStateName: item.name,
+    sequenceNo: item.sequenceNo,
+    scenarioId: item.scenarioId,
+    scenarioName: item.scenarioName,
+    createdAt: item.savedAt,
+    ruleSetVersion: item.ruleSetVersion,
+    isCurrent: item.isCurrent,
+    variablePlanHash: item.variablePlanHash,
+  };
+}
 
 const RULE_SET = { id: "rule-set-1" };
 
@@ -328,5 +353,94 @@ describe("가정을 고쳐 다시 계산하는 화면 — 새로 고친 뒤 (AOS
     await reload(view, "success");
 
     expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
+  });
+});
+
+describe("저장본 드롭다운을 둔 화면 — 다시 계산이 끝나면 최신 저장본을 보인다 (AOS-10055)", () => {
+  const EDIT_COST = { updated: [{ variableId: "variable-cost", method: "percent" as const, value: "10" }], created: [] };
+  /** 렌더마다 본 진행 단계와 드롭다운이 가리킨 저장본 */
+  let renders: { stage: string; selected: string | null }[];
+
+  /** 앱 화면처럼 고르기 hook 을 드롭다운과 다시 계산 hook 에 함께 쓴다. alsoSelectOnDone 은 옛 가이드대로 앱 코드도 되돌리는 화면이다 */
+  function SavedStatePanel({ alsoSelectOnDone = false }: { alsoSelectOnDone?: boolean }) {
+    const picker = useSimulationSavedStates(RULE_SET, { tenantId: "7", scenarioId: "s1" });
+    const assumptions = useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" });
+    const apply = useApplyAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1", picker, assumptions });
+    const { stage } = apply.state;
+    const { select } = picker;
+    useEffect(() => {
+      if (alsoSelectOnDone && stage === "done") select(null);
+    }, [alsoSelectOnDone, stage, select]);
+    renders.push({ stage, selected: picker.selected?.id ?? null });
+
+    return (
+      <div>
+        <select aria-label="저장본" value={picker.selected?.id ?? ""} onChange={(event) => picker.select(event.target.value)}>
+          {picker.savedStates.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.id}
+            </option>
+          ))}
+        </select>
+        <p>{picker.followsLatest ? "최신 저장본을 보는 중" : "고른 저장본을 보는 중"}</p>
+        <button type="button" onClick={() => apply.run(EDIT_COST, { name: null, expectedVariableRevision: assumptions.revision ?? 0 })}>
+          저장본 다시 계산
+        </button>
+      </div>
+    );
+  }
+
+  async function renderSavedStatePanel(props: { alsoSelectOnDone?: boolean } = {}) {
+    adapter = withPlan(createSimulationAssumptionMock({ outcome: "success", delayMs: 0 }));
+    server.savedStates = [{ ...summary("saved-2"), isCurrent: true }, summary("saved-1")];
+    renders = [];
+    render(<SavedStatePanel {...props} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  }
+
+  function dropdown() {
+    return screen.getByLabelText("저장본") as HTMLSelectElement;
+  }
+
+  async function recalculateAndWait() {
+    fireEvent.click(screen.getByRole("button", { name: "저장본 다시 계산" }));
+    await advance(10_000, new Set());
+  }
+
+  it("옛 저장본을 고른 채 다시 계산하면, 끝나는 렌더부터 드롭다운이 방금 만든 저장본을 가리킨다", async () => {
+    await renderSavedStatePanel();
+    fireEvent.change(dropdown(), { target: { value: "saved-1" } });
+    expect(screen.getByText("고른 저장본을 보는 중")).toBeInTheDocument();
+
+    await recalculateAndWait();
+
+    expect(renders.some((seen) => seen.stage === "done")).toBe(true);
+    expect(dropdown().value).toBe("saved-mock-1");
+    expect(screen.getByText("최신 저장본을 보는 중")).toBeInTheDocument();
+    expect(renders.filter((seen) => seen.stage === "done").map((seen) => seen.selected)).not.toContain("saved-1");
+  });
+
+  it("최신을 따라가던 화면은 끝난 뒤에도 방금 만든 저장본을 가리킨다", async () => {
+    await renderSavedStatePanel();
+    expect(dropdown().value).toBe("saved-2");
+
+    await recalculateAndWait();
+
+    expect(renders.some((seen) => seen.stage === "done")).toBe(true);
+    expect(dropdown().value).toBe("saved-mock-1");
+    expect(screen.getByText("최신 저장본을 보는 중")).toBeInTheDocument();
+  });
+
+  it("옛 가이드대로 앱 코드도 끝날 때 최신으로 되돌려도 결과가 같다", async () => {
+    await renderSavedStatePanel({ alsoSelectOnDone: true });
+    fireEvent.change(dropdown(), { target: { value: "saved-1" } });
+
+    await recalculateAndWait();
+
+    expect(dropdown().value).toBe("saved-mock-1");
+    expect(screen.getByText("최신 저장본을 보는 중")).toBeInTheDocument();
+    expect(renders.at(-1)).toEqual({ stage: "done", selected: "saved-mock-1" });
   });
 });

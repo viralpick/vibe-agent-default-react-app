@@ -1354,6 +1354,86 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
   });
 });
 
+describe("useApplyAssumptions — 끝나면 최신 저장본을 따라간다 (AOS-10055)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  async function startedSelectable() {
+    const flow = renderFlow("s1", { selectable: true });
+    await advance(0);
+    return flow;
+  }
+
+  function run(flow: ReturnType<typeof renderFlow>) {
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: 3 }));
+  }
+
+  it("옛 저장본을 고른 채 다시 계산이 끝나면 고른 것을 풀어 최신 저장본을 따라가게 한다", async () => {
+    const flow = await startedSelectable();
+
+    run(flow);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+    expect(flow.picker.selects).toEqual([null]);
+    expect(flow.picker.chosen).toBeNull();
+  });
+
+  it("계산 중 떠났다 돌아와 이어받은 흐름이 끝나도 최신 저장본을 따라가게 한다", async () => {
+    const first = await startedSelectable();
+    run(first);
+    await advanceUntil("getRun");
+    first.hook.unmount();
+
+    const second = renderFlow("s1", { selectable: true });
+    await advance(10_000);
+
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+    expect(second.picker.selects).toEqual([null]);
+    expect(first.picker.selects).toEqual([]);
+  });
+
+  it.each(["conflict", "forbidden", "forbiddenBinding", "bindingFailed", "noChanges", "blocked", "runFailed", "executedFailed"] as const)(
+    "새 저장본 없이 %s 로 끝나면 고른 저장본을 그대로 둔다",
+    async (outcome) => {
+      mock = createSimulationAssumptionMock({ outcome, delayMs: 0 });
+      adapter = mock;
+      const flow = await startedSelectable();
+
+      run(flow);
+      await advance(10_000);
+
+      expect(flow.hook.result.current.apply.state.stage).not.toMatch(/^(idle|running|done)$/);
+      expect(flow.picker.selects).toEqual([]);
+      expect(flow.picker.chosen).toBe("saved-old");
+    },
+  );
+
+  it("저장본이 20초 안에 목록에 보이지 않아 새로 고침 단계 실패로 끝나면 고른 저장본을 그대로 둔다", async () => {
+    const flow = await startedSelectable();
+    flow.picker.listed = [];
+
+    run(flow);
+    await advance(30_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{}, {}, { key: "refresh", status: "failed" }] });
+    expect(flow.picker.selects).toEqual([]);
+    expect(flow.picker.chosen).toBe("saved-old");
+  });
+
+  it("계산 중 시나리오를 바꾸면 옛 시나리오의 선택을 건드리지 않는다", async () => {
+    const flow = await startedSelectable();
+    run(flow);
+    await advanceUntil("getRun");
+
+    flow.hook.rerender({ scenarioId: "s2" });
+    await advance(10_000);
+
+    expect(flow.picker.selects).toEqual([]);
+  });
+});
+
 describe("useApplyAssumptions — 실제 API 요청부로 서버와 주고받는다", () => {
   interface Sent {
     method: string;
