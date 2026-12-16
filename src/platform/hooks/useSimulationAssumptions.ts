@@ -462,7 +462,8 @@ export interface UseApplyAssumptionsOptions {
   scenarioId: string | null | undefined;
   /**
    * 같은 시나리오의 저장본 목록. 계산이 끝나면 다시 읽고, 새 저장본이 보여야 끝난다.
-   * select 가 있으면 done 으로 끝날 때 select(null) 로 최신 저장본을 따라가게 되돌린다 — 앱이 고른 옛 저장본도 풀린다
+   * select 가 있으면 done 으로 끝날 때 select(null) 로 최신 저장본을 따라가게 되돌린다 — 앱이 계산 전이나 계산 중에 고른 옛 저장본도 풀린다.
+   * useSimulationSavedStates 의 반환을 그대로 넘긴다. 필드만 골라 넘기면 select 가 빠져 되돌리지 않는다
    */
   picker: Pick<SimulationSavedStatePicker, "savedStates" | "status" | "refetch"> & Partial<Pick<SimulationSavedStatePicker, "select">>;
   /**
