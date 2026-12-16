@@ -24,7 +24,7 @@ export interface AssumptionApplyStep {
 export type AssumptionApplyState =
   /**
    * uncomputed 는 서버에 반영됐지만 아직 계산되지 않은 가정이 있다는 뜻이다 — 반영 뒤 계산이 저장본 없이 끝났다(바뀐 결과 없음 · 막힘 ·
-   * 계산 실패 · 저장 실행을 접수하기 전에 화면을 떠남). 편집이 없어도 다시 계산할 수 있게 버튼을 연다 (AOS-9979)
+   * 계산 실패 · 저장 실행을 접수하기 전에 화면을 닫음). 새 탭 · 다른 기기에서 다시 열 때 낸다 — 같은 탭에서 새로 고치면 남은 진행을 이어받는다. 편집이 없어도 다시 계산할 수 있게 버튼을 연다 (AOS-9979)
    */
   | { stage: "idle"; uncomputed?: true }
   | { stage: "running"; steps: AssumptionApplyStep[] }

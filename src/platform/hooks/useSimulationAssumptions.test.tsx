@@ -1497,6 +1497,16 @@ describe("useApplyAssumptions — 다른 곳에서 계산이 끝나 현재 저�
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
+  it("목록을 다시 읽다 실패한 동안에는 마지막 현재 저장본을 기억해, 다음에 받은 목록에서 바뀌었으면 다시 읽는다", () => {
+    const { hook, refetch } = renderWithList([saved("S1", true)]);
+
+    hook.rerender({ savedStates: [saved("S1", true)], scenarioId: "s1", status: "error" });
+    expect(refetch).not.toHaveBeenCalled();
+
+    hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1", status: "success" });
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it("현재 저장본이 목록에 없다가 생겨도 다시 읽는다 — 저장본이 없던 시나리오에서 다른 곳의 계산이 끝남", () => {
     const { hook, refetch } = renderWithList([saved("S-old", false)]);
     expect(refetch).not.toHaveBeenCalled();
@@ -1512,6 +1522,8 @@ describe("useApplyAssumptions — 다른 곳에서 계산이 끝나 현재 저�
 
     hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1", planHash: "plan-S1" });
     expect(refetch).toHaveBeenCalledTimes(1);
+    // 다시 읽어 오기 전까지는 옛 계획이라 잠깐 열린다 — 가이드의 알려진 한계
+    expect(hook.result.current.state).toEqual({ stage: "idle", uncomputed: true });
     hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1", planHash: "plan-S2" });
 
     expect(hook.result.current.state).toEqual({ stage: "idle" });
