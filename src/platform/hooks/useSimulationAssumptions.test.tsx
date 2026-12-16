@@ -270,10 +270,21 @@ function summary(id: string): SimulationSavedStateSummary {
 
 /**
  * 앱 화면처럼 가정 hook · 저장본 목록 · 다시 계산 hook 을 함께 쓴다. 저장본 목록은 refetch 때 picker.listed 로 바뀐다.
- * pollList 는 화면이 30초마다 목록을 따로 다시 읽는 것을 흉내 낸다 — 다시 계산 흐름의 refetch 로 세지 않는다
+ * pollList 는 화면이 30초마다 목록을 따로 다시 읽는 것을 흉내 낸다 — 다시 계산 흐름의 refetch 로 세지 않는다.
+ * selectable 이면 picker 에 select 를 싣는다 — 처음에는 옛 저장본을 고른 드롭다운이고, 부른 값은 picker.selects 에 쌓인다
  */
-function renderFlow(initialScenarioId: string | null = "s1") {
-  const picker = { listed: ["saved-mock-1"], status: "success" as SimulationResultStatus, refetches: 0 };
+function renderFlow(initialScenarioId: string | null = "s1", { selectable = false }: { selectable?: boolean } = {}) {
+  const picker = {
+    listed: ["saved-mock-1"],
+    status: "success" as SimulationResultStatus,
+    refetches: 0,
+    chosen: "saved-old" as string | null,
+    selects: [] as (string | null)[],
+  };
+  const select = (savedStateId: string | null) => {
+    picker.selects.push(savedStateId);
+    picker.chosen = savedStateId;
+  };
   const stages: string[] = [];
   let listNow: () => void = () => {};
   const hook = renderHook(
@@ -292,6 +303,7 @@ function renderFlow(initialScenarioId: string | null = "s1") {
             picker.refetches += 1;
             setSavedStates(picker.listed.map(summary));
           },
+          select: selectable ? select : undefined,
         },
       });
       const { state } = apply;
@@ -1339,6 +1351,86 @@ describe("useApplyAssumptions — 가정을 고쳐 다시 계산한다", () => {
 
     expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", message: null });
     expect(flow.hook.result.current.apply.error?.message).toBe("다시 계산하지 못했어요. 잠시 후 다시 시도해 주세요.");
+  });
+});
+
+describe("useApplyAssumptions — 끝나면 최신 저장본을 따라간다 (AOS-10055)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  async function startedSelectable() {
+    const flow = renderFlow("s1", { selectable: true });
+    await advance(0);
+    return flow;
+  }
+
+  function run(flow: ReturnType<typeof renderFlow>) {
+    act(() => flow.hook.result.current.apply.run(EDIT_COST, { name: null, expectedVariableRevision: 3 }));
+  }
+
+  it("옛 저장본을 고른 채 다시 계산이 끝나면 고른 것을 풀어 최신 저장본을 따라가게 한다", async () => {
+    const flow = await startedSelectable();
+
+    run(flow);
+    await advance(10_000);
+
+    expect(flow.hook.result.current.apply.state.stage).toBe("done");
+    expect(flow.picker.selects).toEqual([null]);
+    expect(flow.picker.chosen).toBeNull();
+  });
+
+  it("계산 중 떠났다 돌아와 이어받은 흐름이 끝나도 최신 저장본을 따라가게 한다", async () => {
+    const first = await startedSelectable();
+    run(first);
+    await advanceUntil("getRun");
+    first.hook.unmount();
+
+    const second = renderFlow("s1", { selectable: true });
+    await advance(10_000);
+
+    expect(second.hook.result.current.apply.state.stage).toBe("done");
+    expect(second.picker.selects).toEqual([null]);
+    expect(first.picker.selects).toEqual([]);
+  });
+
+  it.each(["conflict", "forbidden", "forbiddenBinding", "bindingFailed", "noChanges", "blocked", "runFailed", "executedFailed"] as const)(
+    "새 저장본 없이 %s 로 끝나면 고른 저장본을 그대로 둔다",
+    async (outcome) => {
+      mock = createSimulationAssumptionMock({ outcome, delayMs: 0 });
+      adapter = mock;
+      const flow = await startedSelectable();
+
+      run(flow);
+      await advance(10_000);
+
+      expect(flow.hook.result.current.apply.state.stage).not.toMatch(/^(idle|running|done)$/);
+      expect(flow.picker.selects).toEqual([]);
+      expect(flow.picker.chosen).toBe("saved-old");
+    },
+  );
+
+  it("저장본이 20초 안에 목록에 보이지 않아 새로 고침 단계 실패로 끝나면 고른 저장본을 그대로 둔다", async () => {
+    const flow = await startedSelectable();
+    flow.picker.listed = [];
+
+    run(flow);
+    await advance(30_000);
+
+    expect(flow.hook.result.current.apply.state).toMatchObject({ stage: "failed", steps: [{}, {}, { key: "refresh", status: "failed" }] });
+    expect(flow.picker.selects).toEqual([]);
+    expect(flow.picker.chosen).toBe("saved-old");
+  });
+
+  it("계산 중 시나리오를 바꾸면 옛 시나리오의 선택을 건드리지 않는다", async () => {
+    const flow = await startedSelectable();
+    run(flow);
+    await advanceUntil("getRun");
+
+    flow.hook.rerender({ scenarioId: "s2" });
+    await advance(10_000);
+
+    expect(flow.picker.selects).toEqual([]);
   });
 });
 

@@ -460,8 +460,12 @@ export interface UseApplyAssumptionsOptions {
   tenantId: string;
   /** 다시 계산할 시나리오. null 이나 빈 문자열이면 run 은 아무것도 하지 않는다 */
   scenarioId: string | null | undefined;
-  /** 같은 시나리오의 저장본 목록. 계산이 끝나면 다시 읽고, 새 저장본이 보여야 끝난다 */
-  picker: Pick<SimulationSavedStatePicker, "savedStates" | "status" | "refetch">;
+  /**
+   * 같은 시나리오의 저장본 목록. 계산이 끝나면 다시 읽고, 새 저장본이 보여야 끝난다.
+   * select 가 있으면 done 으로 끝날 때 select(null) 로 최신 저장본을 따라가게 되돌린다 — 앱이 계산 전이나 계산 중에 고른 옛 저장본도 풀린다.
+   * useSimulationSavedStates 의 반환을 그대로 넘긴다. 필드만 골라 넘기면 select 가 빠져 되돌리지 않는다
+   */
+  picker: Pick<SimulationSavedStatePicker, "savedStates" | "status" | "refetch"> & Partial<Pick<SimulationSavedStatePicker, "select">>;
   /**
    * 같은 시나리오의 가정. 편집 값을 요청으로 옮길 서버 값이 여기 있고, 끝나면 다시 읽는다.
    * variablePlanHash 가 있으면 현재 저장본과 견줘, 반영됐지만 계산되지 않은 가정을 idle 의 uncomputed 로 알린다
@@ -472,7 +476,10 @@ export interface UseApplyAssumptionsOptions {
 export interface ApplyAssumptions {
   /** `<AssumptionApplyStatus state>` 에 그대로 넘긴다 */
   state: AssumptionApplyState;
-  /** 끝났을 때 새 저장본 id. picker.select 로 고를 수 있다 */
+  /**
+   * 끝났을 때 새 저장본 id. 화면은 hook 이 최신 저장본으로 되돌리므로 따로 고르지 않아도 된다.
+   * 최신이 아니라 이 저장본 자체를 고정해 보이려면 picker.select 에 이 id 를 넘긴다
+   */
   savedStateId: string | null;
   /** state 가 failed 일 때만 있다. message 가 없으면 기본 문구다 */
   error: Error | null;
@@ -558,6 +565,8 @@ export function useApplyAssumptions(
         // 결과와 상관없이 가정을 다시 읽는다 — 가정은 이미 저장됐을 수 있고(충돌이면 다른 사람이 바꿨다), 새로 고침 단계는
         // 저장본 목록만 본다. 다시 읽어 두어야 다시 누를 때 옛 revision 으로 보내 스스로 충돌을 내지 않는다
         latest.current.assumptions.refetch();
+        // 옛 저장본을 고른 채였어도 다시 계산이 끝나면 최신 저장본(보통 방금 계산한 것)을 보인다 — 앱 코드가 이 규칙을 몰라도 지켜지게 hook 이 되돌린다 (AOS-10055)
+        if (result.outcome.kind === "done") latest.current.picker.select?.(null);
         showState(applyStateOf(result.outcome, result.timing), result.savedStateId);
       };
       proceed(from, flow).then(settle, () => settle({ outcome: { kind: "failed", step: "apply", message: null }, timing: {}, savedStateId: null, keepCheckpoint: false }));
