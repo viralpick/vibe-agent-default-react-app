@@ -3,6 +3,7 @@ import {
   applyStateOf,
   changeFingerprint,
   hasAssumptionChanges,
+  hasUncomputedAssumptions,
   toAssumptionRequests,
   verdictOfBinding,
   verdictOfRun,
@@ -13,6 +14,8 @@ import {
   type ScenarioVariableDeclaration,
   type VariableCandidateCatalog,
 } from "./simulationAssumption";
+import type { SimulationAssumptionList } from "../hooks/useSimulationAssumptions";
+import type { SimulationSavedStateSummary } from "../hooks/useSimulationResult";
 
 const CATALOG: VariableCandidateCatalog = {
   objects: [
@@ -434,5 +437,50 @@ describe("applyStateOf — 결과를 적용 상태로", () => {
       ],
       elapsedMs: 63_000,
     });
+  });
+});
+
+describe("hasUncomputedAssumptions — 반영됐지만 계산되지 않은 가정이 있는가 (AOS-9979)", () => {
+  const current = (scenarioId: string, variablePlanHash: string | null) => ({ scenarioId, isCurrent: true, variablePlanHash });
+  const older = (scenarioId: string, variablePlanHash: string | null) => ({ scenarioId, isCurrent: false, variablePlanHash });
+
+  it.each([
+    ["현재 저장본이 다른 계획으로 계산됐으면 true", { scenarioId: "s1", variablePlanHash: "h2" }, [current("s1", "h1")], true],
+    ["현재 저장본이 지금 계획으로 계산됐으면 false", { scenarioId: "s1", variablePlanHash: "h1" }, [current("s1", "h1")], false],
+    ["시나리오 계획이 없으면(구버전 서버 · 계획 없음) false", { scenarioId: "s1", variablePlanHash: null }, [current("s1", "h1")], false],
+    ["현재 저장본의 계획이 없으면(계획 이전 저장본) false", { scenarioId: "s1", variablePlanHash: "h2" }, [current("s1", null)], false],
+    ["현재 저장본이 목록에 없으면 false", { scenarioId: "s1", variablePlanHash: "h2" }, [older("s1", "h1")], false],
+    ["다른 시나리오의 현재 저장본만 있으면 false", { scenarioId: "s1", variablePlanHash: "h2" }, [current("s2", "h1")], false],
+    ["시나리오를 고르지 않았으면 false", { scenarioId: null, variablePlanHash: "h2" }, [current("s1", "h1")], false],
+  ])("%s", (_name, scenario, savedStates, expected) => {
+    expect(hasUncomputedAssumptions(scenario, savedStates)).toBe(expected);
+  });
+
+  it("옛 저장본을 복원한 직후(현재 저장본이 최신이 아님)에는 그 저장본의 계획과 견줘 false", () => {
+    const savedStates = [older("s1", "h-latest"), current("s1", "h-restored")];
+    expect(hasUncomputedAssumptions({ scenarioId: "s1", variablePlanHash: "h-restored" }, savedStates)).toBe(false);
+  });
+
+  it("앱이 두 필드 없이 직접 만든 가정 목록 · 저장본(AOS-9979 이전 모양)도 그대로 받고 판정하지 않는다", () => {
+    // 생성 앱이 데모 · 픽스처로 이 공개 타입을 직접 만들어도 템플릿을 다시 받았을 때 타입 검사가 깨지지 않아야 한다
+    const list: SimulationAssumptionList = {
+      status: "success",
+      variables: [],
+      revision: 1,
+      candidates: [],
+      isForbidden: false,
+      error: null,
+      refetch: () => undefined,
+    };
+    const saved: SimulationSavedStateSummary = {
+      id: "saved-1",
+      name: null,
+      sequenceNo: 1,
+      scenarioId: "s1",
+      scenarioName: "시나리오",
+      savedAt: "2026-12-16T00:00:00Z",
+      ruleSetVersion: 1,
+    };
+    expect(hasUncomputedAssumptions({ scenarioId: "s1", variablePlanHash: list.variablePlanHash }, [saved])).toBe(false);
   });
 });

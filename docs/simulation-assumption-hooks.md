@@ -23,11 +23,12 @@
 
 | 번호 | hook | 어댑터 함수 | 메서드 · 경로 | 보내는 것 | 쓰는 응답 필드 |
 | --- | --- | --- | --- | --- | --- |
-| A5 | `useSimulationAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | `variableRevision`, `variables[]`(`id` · `label` · `objectType` · `property` · `operation` · `valueKind` · `value` · `selector[]` · `minValue` · `maxValue` · `stepValue` · `kind`) |
+| A5 | `useSimulationAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | `variableRevision`, `variablePlanHash`(지금 반영된 계획. 계획이 없거나 구버전 서버면 없음), `variables[]`(`id` · `label` · `objectType` · `property` · `operation` · `valueKind` · `value` · `selector[]` · `minValue` · `maxValue` · `stepValue` · `kind`) |
 | A6 | `useSimulationAssumptions` | `getCandidates` | `GET /simulation/scenarios/{scenarioId}/variable-candidates` | — | `objects[].objectType` · `displayName`, `properties[].name` · `displayName` · `valueKind` · `editable` |
 | A14 | `useSimulationCanExecute` | `canExecute` | `GET /authz/passport/status` → (`enabled: true` 일 때만) `GET /authz/me/can` | `me/can` 에 `resource` · `action` 쿼리. 쓰기 API 가 요구하는 `simulation.runtime` · `execute` 를 싣습니다 | `enabled`(꺼져 있으면 서버가 쓰기를 막지 않으므로 버튼을 엽니다), `allowed`, `scope`(`ALL` 일 때만 버튼을 엽니다) |
 | A8 · A9 | `useApplyAssumptions` | `updateVariables` | `PATCH /simulation/scenarios/{scenarioId}/variables` | `expectedVariableRevision`, `variables[]`(`variableId` · `label` · `objectType` · `property` · `operation` · `value` · `selector` · 범위 힌트 · `kind`) | 성공 여부, 409 |
 | A5 | `useApplyAssumptions` | `getVariables` | `GET /simulation/scenarios/{scenarioId}/variables` | — | 고친 가정 없이 새 가정만 더할 때 `variableRevision` 대조 |
+| — | `useApplyAssumptions` | — (앱이 넘긴 `picker`) | `GET /simulation/saved-states` | — | `savedStates[].isCurrent` · `variablePlanHash`(그 저장본을 계산한 계획). 현재 저장본이 바뀌면 가정을 다시 읽고, 반영됐지만 계산되지 않은 가정을 판정한다(AOS-9979) |
 | A8 · A9 | `useApplyAssumptions` | `declareVariable` | `POST /simulation/scenarios/{scenarioId}/variables` | `label` · `objectType` · `property` · `operation` · `value` · `selector: []` | 성공 여부 |
 | A10 | `useApplyAssumptions` | `requestBinding` | `POST /simulation/scenarios/{scenarioId}/variables/bindings` | — | `bindingId` · `status` |
 | A11 | `useApplyAssumptions` | `getBinding` | `GET /simulation/scenarios/{scenarioId}/variables/bindings/{bindingId}` | — | `status`(PENDING · RUNNING · SUCCEEDED · FAILED), `planHash`, `errorCode`, `errorMessage` |
@@ -69,12 +70,24 @@
 | `apply.state.stage === "running"` | `running` | "다시 계산 중", 잠김 |
 | `!permission.canExecute` | `locked` | 잠김 · 권한 안내 |
 | `apply.state.stage === "failed"` 이고 실패한 단계가 반영(`apply`) · 계산(`compute`) | `ready` | 누를 수 있음. 저장한 가정은 실패와 무관하게 서버에 남아 편집이 서버 값과 같아지므로, 열지 않으면 같은 가정으로 다시 계산할 수 없다. 가정 저장 자체의 실패(`nothingSaved`, 서버 가정 그대로), 값 오류(요청 없이 끝남), 새로 고침(`refresh`) 실패(저장본은 이미 생김)는 이 행에 들지 않고 아래 행으로 판정한다 |
+| `apply.state.stage === "idle"` 이고 `apply.state.uncomputed` | `ready` | 누를 수 있음. 서버에 반영됐지만 아직 계산되지 않은 가정이 있다 — 시나리오의 계획(`assumptions.variablePlanHash`)과 현재 저장본을 계산한 계획이 다르다. 진행 · 결과를 보이는 동안(`no_changes` · `blocked` 포함)은 이 행에 들지 않는다. 새로 고친 뒤 처음 열 때 판정된다(AOS-9979) |
 | `!hasAssumptionChanges(change, assumptions.variables)` | `unchanged` | 잠김 · "바꾼 가정이 없어요. 가정을 고치면 다시 계산할 수 있어요." |
 | 그 밖 | `ready` | 누를 수 있음 |
 
 `hasAssumptionChanges` 는 가정을 더했거나, 고친 가정의 방법 · 값이 서버 값과 다르면 true 입니다. 값은 요청 본문과 같은 규칙(대상의 `valueKind`)으로 읽어 견주므로 `5` 와 `5%`(% 조정) · `True` 와 `true` 는 같은 값입니다. 숫자 · 참거짓으로 읽히지 않는 값은 바뀐 것으로 보아, 눌렀을 때 값 오류 문구를 받게 합니다. 다시 계산이 끝나면 가정을 다시 읽어 서버 값이 고친 값과 같아지므로 버튼은 다시 잠깁니다.
 
-**알려진 한계 — 실패 뒤 새로 고침.** 반영 · 계산 실패 뒤 버튼을 여는 판단은 화면에 남은 `apply.state` 로 합니다. 그래서 실패 뒤 페이지를 새로 고치거나 다른 화면에 갔다 오면 `apply.state` 가 비어, 반영된 가정이 서버 값과 같다는 이유로 `unchanged` 로 잠깁니다. 이때 대시보드는 실패 전 저장본을 보이고 가정 칸은 반영된 새 값을 보여 둘이 어긋납니다. 같은 가정으로 다시 계산하려면 값을 다른 값으로 바꿔 한 번 계산한 뒤, 원래 값으로 되돌려 다시 계산합니다. 편집 칸에서 바꿨다가 계산 없이 되돌리면 서버 값과 같아 버튼은 그대로 잠겨 있고, 이 방법은 저장본을 두 개 만듭니다. 서버에 남은 "반영됐지만 아직 계산되지 않은" 상태로 판정하려면 API 가 시나리오와 저장본의 Variable 계획 hash 를 내려줘야 해서 후속 티켓에서 다룹니다(AOS-9766).
+**새로 고친 뒤에도 계산되지 않은 가정으로 다시 계산할 수 있다.** 반영 뒤 계산이 저장본 없이 끝나고(계산 실패 · 바뀐 결과 없음 · 막힘 · 저장 실행을 접수하기 전에 화면을 닫음) 새 탭이나 다른 기기에서 다시 열면, `useApplyAssumptions` 가 `apply.state` 를 `{ stage: "idle", uncomputed: true }` 로 내 버튼이 열립니다. 판정은 서버 값으로 합니다: 시나리오에 지금 반영된 계획과, 그 시나리오의 현재 저장본(`isCurrent`)을 계산한 계획이 다르면 계산되지 않은 가정이 있습니다. 옛 저장본을 복원하면 계획도 그 저장본의 것으로 돌아가므로 잠깁니다. 앱은 `useSimulationAssumptions` 의 반환을 그대로 `assumptions` 로, 같은 시나리오의 저장본 목록을 `picker` 로 넘기면 됩니다. 다른 탭 · 콘솔에서 계산이 끝나 현재 저장본이 바뀌면 hook 이 가정을 한 번 다시 읽어 두 값의 시점을 맞춥니다. 서버가 두 계획 값을 보내지 않으면(구버전) 판정하지 않고 지금처럼 잠급니다. 같은 탭에서 새로 고치면 남은 진행을 이어받으므로, 진행 · 결과를 먼저 보이고 판정은 그 뒤에 합니다(AOS-9979).
+
+**알려진 한계 — 반영 실패 뒤 새로 고침.** 반영 자체가 실패하면 서버의 계획이 바뀌지 않아, 새로 고친 뒤에는 저장된 가정이 서버 값과 같다는 이유로 `unchanged` 로 잠깁니다. 이때 가정 칸은 저장된 새 값을 보이지만 그 값은 반영되지 않았습니다. 같은 가정으로 다시 반영하려면 값을 다른 값으로 바꿔 한 번 계산한 뒤, 원래 값으로 되돌려 다시 계산합니다. 이 방법은 저장본을 두 개 만듭니다.
+
+**알려진 한계 — 판정하지 않거나 잘못 여는 경우.** 아래 경우에는 계산되지 않은 가정을 알리지 않거나, 계산할 필요가 없는데 버튼이 열릴 수 있습니다.
+
+- 현재 저장본이 저장본 목록(최근 20개)에 없으면 판정하지 않습니다. 저장본이 하나도 없는 시나리오에서 첫 계산이 실패한 경우도 여기에 듭니다.
+- 현재 저장본이 가정을 한 번도 반영하기 전에 계산된 것이면 그 저장본의 계획 값이 없어 판정하지 않습니다. 처음 가정을 반영한 뒤 계산이 실패한 경우가 여기에 듭니다.
+- 화면을 연 채로 다른 탭 · Ask 패널이 가정을 반영만 하고 계산이 실패하면, 현재 저장본이 바뀌지 않아 새로 고치기 전까지 알리지 않습니다.
+- 다른 곳의 계산으로 현재 저장본이 바뀌면, 가정을 다시 읽어 오는 동안 버튼이 잠깐 열립니다. 그 사이 누르면 충돌로 끝나고 데이터는 바뀌지 않습니다.
+- 현재 저장본이 바뀌어 가정을 다시 읽다 실패하면, 새로 고치기 전까지 옛 계획으로 판정해 버튼이 열려 있을 수 있습니다.
+- 다른 곳의 계산이 아직 도는 동안 새로 고치면, 그 계산이 끝나기 전이라 버튼이 열립니다. 누르면 같은 가정으로 계산을 하나 더 접수합니다.
 
 ## 단계 이름과 문구는 Ask 패널과 같다
 

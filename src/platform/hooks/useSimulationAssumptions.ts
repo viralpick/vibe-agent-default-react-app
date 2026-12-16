@@ -7,6 +7,7 @@ import {
   applySteps,
   changeFingerprint,
   hasAssumptionChanges,
+  hasUncomputedAssumptions,
   toAssumptionRequests,
   toSimulationAssumptionCandidates,
   toSimulationAssumptions,
@@ -51,6 +52,12 @@ export interface SimulationAssumptionList {
   variables: SimulationAssumption[];
   /** 가정 집합의 revision. 다시 계산할 때 `expectedVariableRevision` 으로 넘긴다 */
   revision: number | null;
+  /**
+   * 서버에 지금 반영된 가정 계획의 hash. 반영이 성공하거나 저장본을 복원할 때만 바뀐다.
+   * 읽기 전이거나 계획이 없거나 서버가 보내지 않으면 null 이다. `useApplyAssumptions` 에 hook 반환을 그대로 넘기면 쓰인다.
+   * hook 은 늘 채운다. 선택 필드인 것은 이 필드 이전에 앱이 직접 만든 가정 목록 객체가 그대로 컴파일되게 하려는 것이다 (AOS-9979)
+   */
+  variablePlanHash?: string | null;
   /** 가정 더하기에서 고를 수 있는 칸 (편집할 수 있는 속성만) */
   candidates: SimulationAssumptionCandidate[];
   isForbidden: boolean;
@@ -153,6 +160,7 @@ export function useSimulationAssumptions(
     status: query.status,
     variables,
     revision: query.data?.list.variableRevision ?? null,
+    variablePlanHash: query.data?.list.variablePlanHash ?? null,
     candidates,
     isForbidden: query.status === "forbidden",
     error: query.error,
@@ -195,6 +203,7 @@ const REFRESH_RETRY_MS = 5_000;
 const REFRESH_CHECK_MS = 200;
 const CHECKPOINT_VERSION = 1;
 const IDLE_STATE: AssumptionApplyState = { stage: "idle" };
+const UNCOMPUTED_IDLE_STATE: AssumptionApplyState = { stage: "idle", uncomputed: true };
 
 interface CheckpointBase {
   /** 모양이 바뀌면 올린다. 다른 버전의 기록은 버린다 */
@@ -453,8 +462,11 @@ export interface UseApplyAssumptionsOptions {
   scenarioId: string | null | undefined;
   /** 같은 시나리오의 저장본 목록. 계산이 끝나면 다시 읽고, 새 저장본이 보여야 끝난다 */
   picker: Pick<SimulationSavedStatePicker, "savedStates" | "status" | "refetch">;
-  /** 같은 시나리오의 가정. 편집 값을 요청으로 옮길 서버 값이 여기 있고, 끝나면 다시 읽는다 */
-  assumptions: Pick<SimulationAssumptionList, "variables" | "candidates" | "refetch">;
+  /**
+   * 같은 시나리오의 가정. 편집 값을 요청으로 옮길 서버 값이 여기 있고, 끝나면 다시 읽는다.
+   * variablePlanHash 가 있으면 현재 저장본과 견줘, 반영됐지만 계산되지 않은 가정을 idle 의 uncomputed 로 알린다
+   */
+  assumptions: Pick<SimulationAssumptionList, "variables" | "candidates" | "refetch" | "variablePlanHash">;
 }
 
 export interface ApplyAssumptions {
@@ -615,7 +627,27 @@ export function useApplyAssumptions(
     [key, scenarioId, start],
   );
 
-  const state = view.key === key ? view.state : IDLE_STATE;
+  // 다른 탭 · 콘솔에서 계산이 끝나 시나리오의 현재 저장본이 바뀌면 가정을 다시 읽는다 — 가정의 계획과 현재 저장본을 같은 시점으로
+  // 맞춰야 계산되지 않은 가정을 잘못 알리지 않는다. 현재 저장본이 목록에 없다가 생긴 것도 바뀐 것이다(저장본이 없던 시나리오).
+  // 이 시나리오의 목록을 처음 받을 때, 시나리오를 바꾼 직후, 이 화면의 흐름이 도는 동안(끝나면 흐름이 다시 읽는다)은 다시 읽지 않는다 (AOS-9979)
+  const currentSavedStateId = picker.savedStates.find((item) => item.scenarioId === scenarioId && item.isCurrent)?.id ?? null;
+  const listReceived = picker.status === "success";
+  const seenCurrent = useRef<{ key: string | null; received: boolean; id: string | null }>({ key: null, received: false, id: null });
+  useEffect(() => {
+    const seen = seenCurrent.current;
+    // 목록을 아직 못 받았거나 다시 읽다 실패한 동안에는 마지막으로 받은 목록의 현재 저장본을 그대로 기억한다
+    if (seen.key === key && !listReceived) return;
+    seenCurrent.current = { key, received: listReceived, id: currentSavedStateId };
+    if (seen.key !== key || !seen.received || currentSavedStateId === null || seen.id === currentSavedStateId) return;
+    if (controller.current) return;
+    latest.current.assumptions.refetch();
+  }, [key, currentSavedStateId, listReceived]);
+
+  const viewState = view.key === key ? view.state : IDLE_STATE;
+  // 진행 · 결과를 보이는 동안에는 그것을 그대로 낸다 — 계산되지 않은 가정은 아무것도 보이지 않을 때(새로 고친 뒤)만 알린다
+  const uncomputed =
+    viewState.stage === "idle" && hasUncomputedAssumptions({ scenarioId, variablePlanHash: assumptions.variablePlanHash }, picker.savedStates);
+  const state = uncomputed ? UNCOMPUTED_IDLE_STATE : viewState;
   const error = useMemo(() => errorOf(state), [state]);
   return { state, savedStateId: view.key === key ? view.savedStateId : null, error, run };
 }

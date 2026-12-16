@@ -46,6 +46,15 @@ describe("실제 API 어댑터 — 조회", () => {
     expect(result).toEqual({ ok: true, data: list });
     expect(sent).toEqual([{ method: "GET", url: "/simulation/scenarios/s1/variables", tenantId: "7", body: null, params: null }]);
   });
+
+  it("가정 목록의 계획 hash 를 그대로 넘긴다 (AOS-9979)", async () => {
+    const list = { variableRevision: 3, variables: [], variablePlanHash: "plan-hash-1" };
+    const { client } = fakeServer(() => ok(list));
+
+    const result = await createSimulationAssumptionApi(client).getVariables("s1", ctx());
+
+    expect(result.ok && result.data.variablePlanHash).toBe("plan-hash-1");
+  });
 });
 
 describe("실제 API 어댑터 — 실패를 reject 하지 않고 결과로 돌려준다", () => {

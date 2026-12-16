@@ -44,6 +44,13 @@ export interface SimulationSavedStateSummary extends SimulationSavedStateRef {
   /** 저장한 시각 (ISO-8601) */
   savedAt: string;
   ruleSetVersion: number;
+  /**
+   * 시나리오가 지금 가리키는 저장본인가. 시나리오마다 하나다 — 옛 저장본을 복원하면 최신이 아니어도 현재다.
+   * hook 은 늘 채운다. 선택 필드인 것은 이 필드 이전에 앱이 직접 만든 저장본 객체가 그대로 컴파일되게 하려는 것이다 (AOS-9979)
+   */
+  isCurrent?: boolean;
+  /** 이 저장본을 계산할 때 쓴 가정 계획의 hash. 계획 이전 저장본이거나 서버가 보내지 않으면 null 이다. 선택 필드인 이유는 isCurrent 와 같다 (AOS-9979) */
+  variablePlanHash?: string | null;
 }
 
 export type SimulationResultStatus = "idle" | "running" | "success" | "error" | "forbidden";
@@ -289,6 +296,9 @@ interface CatalogItem {
   scenarioName: string;
   createdAt: string;
   ruleSetVersion: number;
+  isCurrent?: boolean;
+  /** 구버전 서버는 보내지 않는다 */
+  variablePlanHash?: string | null;
 }
 
 const DEFAULT_REFRESH_MS = 30_000;
@@ -609,5 +619,7 @@ function toSummary(item: CatalogItem): SimulationSavedStateSummary {
     scenarioName: item.scenarioName,
     savedAt: item.createdAt,
     ruleSetVersion: item.ruleSetVersion,
+    isCurrent: item.isCurrent === true,
+    variablePlanHash: item.variablePlanHash ?? null,
   };
 }

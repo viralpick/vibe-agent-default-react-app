@@ -21,12 +21,54 @@ vi.mock("@/platform/api/simulationAssumptionApi", () => ({ simulationAssumptionA
 const RULE_SET = { id: "rule-set-1" };
 
 function summary(id: string): SimulationSavedStateSummary {
-  return { id, name: null, sequenceNo: 1, scenarioId: "s1", scenarioName: "시나리오", savedAt: "2026-12-14T00:00:00Z", ruleSetVersion: 1 };
+  return { id, name: null, sequenceNo: 1, scenarioId: "s1", scenarioName: "시나리오", savedAt: "2026-12-14T00:00:00Z", ruleSetVersion: 1, isCurrent: false, variablePlanHash: null };
+}
+
+/**
+ * 서버의 가정 계획과 저장본 목록 (AOS-9979). 반영이 성공하면 시나리오 계획이 바뀌고, 계산이 저장본을 만들면 그때의 계획으로 계산한
+ * 저장본이 현재가 된다. planHash 가 undefined 면 계획을 보내지 않는 구버전 서버다
+ */
+interface PlanServer {
+  planHash?: string | null;
+  savedStates: SimulationSavedStateSummary[];
+  /** 가정 목록을 읽은 횟수 */
+  variableReads?: number;
+}
+let server: PlanServer;
+
+function withPlan(base: SimulationAssumptionAdapter): SimulationAssumptionAdapter {
+  const saved = (savedStateId: string) => {
+    const others = server.savedStates.filter((item) => item.id !== savedStateId).map((item) => ({ ...item, isCurrent: false }));
+    server.savedStates = [{ ...summary(savedStateId), isCurrent: true, variablePlanHash: server.planHash ?? null }, ...others];
+  };
+  return {
+    ...base,
+    getVariables: async (scenarioId, ctx) => {
+      server.variableReads = (server.variableReads ?? 0) + 1;
+      const result = await base.getVariables(scenarioId, ctx);
+      return result.ok && server.planHash !== undefined ? { ...result, data: { ...result.data, variablePlanHash: server.planHash } } : result;
+    },
+    getBinding: async (scenarioId, bindingId, ctx) => {
+      const result = await base.getBinding(scenarioId, bindingId, ctx);
+      if (result.ok && result.data.status === "SUCCEEDED" && server.planHash !== undefined) server.planHash = result.data.planHash;
+      return result;
+    },
+    saveRun: async (scenarioId, body, ctx) => {
+      const result = await base.saveRun(scenarioId, body, ctx);
+      if (result.ok && result.data.status === "EXECUTED" && result.data.savedState) saved(result.data.savedState.savedStateId);
+      return result;
+    },
+    getRun: async (runId, ctx) => {
+      const result = await base.getRun(runId, ctx);
+      if (result.ok && result.data.status === "SUCCESS" && result.data.savedStateId) saved(result.data.savedStateId);
+      return result;
+    },
+  };
 }
 
 function AssumptionPanel({ scenarioId }: { scenarioId: string }) {
-  const [savedStates, setSavedStates] = useState<SimulationSavedStateSummary[]>([]);
-  const picker = { savedStates, status: "success" as const, refetch: () => setSavedStates([summary("saved-mock-1")]) };
+  const [savedStates, setSavedStates] = useState<SimulationSavedStateSummary[]>(() => server.savedStates);
+  const picker = { savedStates, status: "success" as const, refetch: () => setSavedStates(server.savedStates) };
   const assumptions = useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId });
   const permission = useSimulationCanExecute({ tenantId: "7" });
   const apply = useApplyAssumptions(RULE_SET, { tenantId: "7", scenarioId, picker, assumptions });
@@ -71,11 +113,12 @@ async function advance(ms: number, seen: Set<string>) {
 }
 
 async function renderPanel(outcome: SimulationAssumptionMockOutcome) {
-  adapter = createSimulationAssumptionMock({ outcome, delayMs: 0 });
-  render(<AssumptionPanel scenarioId="s1" />);
+  adapter = withPlan(createSimulationAssumptionMock({ outcome, delayMs: 0 }));
+  const view = render(<AssumptionPanel scenarioId="s1" />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
+  return view;
 }
 
 function recalculate() {
@@ -85,6 +128,7 @@ function recalculate() {
 beforeEach(() => {
   vi.useFakeTimers();
   sessionStorage.clear();
+  server = { savedStates: [] };
 });
 
 afterEach(() => {
@@ -186,5 +230,103 @@ describe("가정을 고쳐 다시 계산하는 화면", () => {
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent(text);
     expect(status.querySelector("ol") !== null).toBe(withSteps);
+  });
+});
+
+describe("가정을 고쳐 다시 계산하는 화면 — 새로 고친 뒤 (AOS-9979)", () => {
+  /** 계산을 한 번 마친 서버 — 시나리오 계획과 현재 저장본이 같은 계획이다 */
+  function computedServer() {
+    server = { planHash: "plan-hash-0", savedStates: [{ ...summary("saved-0"), isCurrent: true, variablePlanHash: "plan-hash-0" }] };
+  }
+
+  async function recalculateWithEdit(seen = new Set<string>()) {
+    fireEvent.change(screen.getAllByLabelText("값")[0], { target: { value: "10" } });
+    recalculate();
+    await advance(10_000, seen);
+  }
+
+  /** 페이지를 새로 고친 것처럼 화면을 내리고 다시 연다. 이어받을 기록은 남기지 않는다 */
+  async function reload(view: ReturnType<typeof render>, outcome: SimulationAssumptionMockOutcome) {
+    view.unmount();
+    sessionStorage.clear();
+    return renderPanel(outcome);
+  }
+
+  it("계산이 실패한 뒤 새로 고치면 바꾼 가정이 없어도 다시 계산할 수 있고, 계산이 끝나면 잠긴다", async () => {
+    computedServer();
+    const view = await renderPanel("runFailed");
+    await recalculateWithEdit();
+
+    const reloaded = await reload(view, "success");
+    const button = screen.getByRole("button", { name: "다시 계산" });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAccessibleDescription();
+
+    recalculate();
+    await advance(10_000, new Set());
+
+    expect(screen.getByRole("button", { name: /3단계 · \d+초/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
+    await reload(reloaded, "success");
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
+  });
+
+  it.each([
+    ["noChanges", "이번에 바꾼 가정을 쓰는 계산이 없어 새로 계산하지 않았어요.", false],
+    ["blocked", "지금 가정으로는 계산할 수 없어요. 가정을 고친 뒤 다시 계산해 주세요.", false],
+    ["runFailed", "계산 중 오류가 나서 저장하지 못했어요.", true],
+  ] as const)("%s 로 끝나 계획이 갈려도 결과 문구를 보이는 동안은 그 결과대로 판정하고, 새로 고친 뒤에야 연다", async (outcome, text, enabledWhileShown) => {
+    computedServer();
+    const view = await renderPanel(outcome);
+    await recalculateWithEdit();
+
+    expect(server.planHash).not.toBe("plan-hash-0");
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    expect(screen.getByRole("button", { name: "다시 계산" }).hasAttribute("disabled")).toBe(!enabledWhileShown);
+
+    await reload(view, "success");
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeEnabled();
+  });
+
+  it("계산이 끝난 뒤 새로 고치면 바꾼 가정이 없을 때 잠겨 있다", async () => {
+    computedServer();
+    const view = await renderPanel("success");
+    await recalculateWithEdit();
+
+    await reload(view, "success");
+
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
+  });
+
+  it("이 화면의 계산이 현재 저장본을 바꾼 것으로는 가정을 따로 다시 읽지 않는다 — 끝날 때 한 번만 읽는다", async () => {
+    computedServer();
+    await renderPanel("success");
+    expect(server.variableReads).toBe(1);
+
+    await recalculateWithEdit();
+
+    expect(server.savedStates[0]).toMatchObject({ id: "saved-mock-1", isCurrent: true });
+    expect(server.variableReads).toBe(2);
+  });
+
+  it("구버전 서버(계획을 보내지 않음)에서는 계산이 실패한 뒤 새로 고치면 지금처럼 잠긴다", async () => {
+    const view = await renderPanel("runFailed");
+    await recalculateWithEdit();
+
+    await reload(view, "success");
+
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
+  });
+
+  it("반영이 실패하면 서버 계획이 그대로라 새로 고친 뒤 잠긴다 — 반영 실패는 다시 계산할 계획이 없다", async () => {
+    computedServer();
+    const view = await renderPanel("bindingFailed");
+    await recalculateWithEdit();
+
+    await reload(view, "success");
+
+    expect(screen.getByRole("button", { name: "다시 계산" })).toBeDisabled();
   });
 });

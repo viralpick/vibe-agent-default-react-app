@@ -62,6 +62,7 @@ describe("[다시 계산] 버튼 — 계산 중", () => {
 describe("recalculateAvailability — 버튼을 열지 정하는 순서", () => {
   const idle: AssumptionApplyState = { stage: "idle" };
   const running: AssumptionApplyState = { stage: "running", steps: [] };
+  const uncomputed: AssumptionApplyState = { stage: "idle", uncomputed: true };
   const message = "계산 중 오류가 나서 저장하지 못했어요.";
   const failedAt = (key: "apply" | "compute" | "refresh"): AssumptionApplyState => ({
     stage: "failed",
@@ -86,6 +87,12 @@ describe("recalculateAvailability — 버튼을 열지 정하는 순서", () => 
     ["가정 저장이 실패해도 고친 가정이 그대로 있으면 ready", saveFailed, true, true, "ready"],
     ["값 오류로 요청 없이 끝났으면 바꾼 가정이 없을 때 unchanged", valueError, true, false, "unchanged"],
     ["저장본이 생긴 뒤 새로 고침만 실패했으면 바꾼 가정이 없을 때 unchanged", failedAt("refresh"), true, false, "unchanged"],
+    // AOS-9979 — 반영됐지만 계산되지 않은 가정이 서버에 남아 있으면 편집이 없어도 다시 계산할 길을 연다
+    ["반영만 되고 계산되지 않은 가정이 있으면 바꾼 가정이 없어도 ready", uncomputed, true, false, "ready"],
+    ["계산되지 않은 가정이 있어도 권한이 없으면 locked", uncomputed, false, false, "locked"],
+    // 결과 문구를 보이는 동안에는 잠근다 — 같은 가정으로 다시 눌러도 같은 결과다. 새로 고친 뒤에야 계산되지 않은 가정으로 연다
+    ["바뀐 결과 없음을 보이는 동안에는 바꾼 가정이 없을 때 unchanged", { stage: "no_changes" }, true, false, "unchanged"],
+    ["막힘을 보이는 동안에는 바꾼 가정이 없을 때 unchanged", { stage: "blocked" }, true, false, "unchanged"],
   ] as const)("%s", (_, state, canExecute, changed, expected) => {
     expect(recalculateAvailability(state, canExecute, changed)).toBe(expected);
   });

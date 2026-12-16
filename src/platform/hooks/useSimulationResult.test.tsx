@@ -222,8 +222,30 @@ describe("useSimulationSavedStates (AOS-9031)", () => {
       scenarioName: "원가 인상",
       savedAt: "2026-11-26T02:00:00Z",
       ruleSetVersion: 3,
+      isCurrent: false,
+      variablePlanHash: null,
     });
     expect(hook.result.current.followsLatest).toBe(true);
+  });
+
+  it("서버가 보낸 현재 저장본 표시와 계산에 쓴 계획 hash 를 싣고, 보내지 않으면 모름으로 둔다 (AOS-9979)", async () => {
+    get.mockResolvedValue(
+      page(
+        { ...item("s2", "2026-11-26T02:00:00Z"), isCurrent: true, variablePlanHash: "h2" } as ReturnType<typeof item>,
+        { ...item("s1", "2026-11-26T01:00:00Z"), isCurrent: false, variablePlanHash: null } as ReturnType<typeof item>,
+        item("s0", "2026-11-26T00:00:00Z"),
+      ),
+    );
+
+    const hook = renderHook(() => useSimulationSavedStates(COST, { tenantId: "7", size: 10, refreshIntervalMs: 0 }));
+
+    await waitFor(() => expect(hook.result.current.status).toBe("success"));
+    expect(hook.result.current.savedStates.map(({ id, isCurrent, variablePlanHash }) => ({ id, isCurrent, variablePlanHash }))).toEqual([
+      { id: "s2", isCurrent: true, variablePlanHash: "h2" },
+      { id: "s1", isCurrent: false, variablePlanHash: null },
+      // 구버전 서버는 계획 hash 를 보내지 않는다 — 모름(null)이고, 현재 표시가 없으면 현재가 아니다
+      { id: "s0", isCurrent: false, variablePlanHash: null },
+    ]);
   });
 
   it("다시 읽어 새 저장본이 생기면 고르지 않은 화면은 그것을 따라가고, 그동안 목록을 지우지 않는다", async () => {
