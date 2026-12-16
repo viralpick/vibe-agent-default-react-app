@@ -22,7 +22,11 @@ export interface AssumptionApplyStep {
 }
 
 export type AssumptionApplyState =
-  | { stage: "idle" }
+  /**
+   * uncomputed 는 서버에 반영됐지만 아직 계산되지 않은 가정이 있다는 뜻이다 — 반영 뒤 계산이 저장본 없이 끝났다(바뀐 결과 없음 · 막힘 ·
+   * 계산 실패 · 저장 실행을 접수하기 전에 화면을 떠남). 편집이 없어도 다시 계산할 수 있게 버튼을 연다 (AOS-9979)
+   */
+  | { stage: "idle"; uncomputed?: true }
   | { stage: "running"; steps: AssumptionApplyStep[] }
   /** elapsedMs 는 세 단계 전체에 걸린 시간. changedCount 는 기준값과 달라진 칸 수이고, 있을 때만 결과 요약을 보인다 */
   | {
@@ -77,6 +81,8 @@ export interface ScenarioVariableDeclaration {
 export interface ScenarioVariableList {
   variableRevision: number;
   variables: ScenarioVariableDeclaration[];
+  /** 지금 반영된 Variable 계획의 hash. 계획이 없으면 null 이고, 구버전 서버는 보내지 않는다 (AOS-9979) */
+  variablePlanHash?: string | null;
 }
 
 /** `GET /simulation/scenarios/{id}/variable-candidates` 에서 이 흐름이 쓰는 필드 */
@@ -249,6 +255,20 @@ export function hasAssumptionChanges(change: AssumptionChange, assumptions: read
     if (!declaration) return true;
     return OPERATION[edit.method] !== declaration.operation || !sameValue(requestValue(edit.value, edit.method, declaration.valueKind), declaration.value);
   });
+}
+
+/**
+ * 반영됐지만 계산되지 않은 가정이 있는가 — 시나리오에 지금 반영된 계획과, 그 시나리오의 현재 저장본이 계산에 쓴 계획이 다르다.
+ * 기준은 최신이 아니라 현재 저장본이다: 옛 저장본을 복원하면 계획도 그 저장본의 것으로 돌아간다.
+ * 둘 중 하나라도 모르면(구버전 서버 · 계획 없음 · 계획 이전 저장본 · 현재 저장본이 목록 밖) 판정하지 않는다 (AOS-9979)
+ */
+export function hasUncomputedAssumptions(
+  scenario: { scenarioId: string | null | undefined; variablePlanHash: string | null | undefined },
+  savedStates: readonly { scenarioId: string; isCurrent?: boolean; variablePlanHash?: string | null }[],
+): boolean {
+  if (!scenario.scenarioId || !scenario.variablePlanHash) return false;
+  const base = savedStates.find((item) => item.scenarioId === scenario.scenarioId && item.isCurrent);
+  return base?.variablePlanHash != null && base.variablePlanHash !== scenario.variablePlanHash;
 }
 
 /** 편집을 견줄 수 있는 글자로 만든다. 값은 앞뒤 공백과 비율의 "%" 를 떼어, 같은 뜻의 입력이 같은 글자가 된다 */

@@ -91,6 +91,19 @@ describe("useSimulationAssumptions — 시나리오의 가정과 더할 수 있�
     ]);
   });
 
+  it("서버가 내려준 지금 반영된 계획의 hash 를 돌려주고, 없으면 null 이다 (AOS-9979)", async () => {
+    adapter = { ...mock, getVariables: async () => ({ ok: true, data: { variableRevision: 3, variables: [], variablePlanHash: "h1" } }) };
+    const withHash = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1" }));
+    await waitFor(() => expect(withHash.result.current.status).toBe("success"));
+    expect(withHash.result.current.variablePlanHash).toBe("h1");
+
+    // 구버전 서버는 필드를 보내지 않는다
+    adapter = mock;
+    const withoutHash = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s2" }));
+    await waitFor(() => expect(withoutHash.result.current.status).toBe("success"));
+    expect(withoutHash.result.current.variablePlanHash).toBeNull();
+  });
+
   it.each([null, undefined, ""])("시나리오를 아직 고르지 않았으면(%j) 조회하지 않고 idle 이다", (scenarioId) => {
     const hook = renderHook(() => useSimulationAssumptions(RULE_SET, { tenantId: "7", scenarioId }));
 
@@ -252,7 +265,7 @@ const ADD_TWO: AssumptionChange = {
 const CHECKPOINT_KEY = "aos:simulation-apply:7:s1";
 
 function summary(id: string): SimulationSavedStateSummary {
-  return { id, name: null, sequenceNo: 1, scenarioId: "s1", scenarioName: "시나리오", savedAt: "2026-12-14T00:00:00Z", ruleSetVersion: 1 };
+  return { id, name: null, sequenceNo: 1, scenarioId: "s1", scenarioName: "시나리오", savedAt: "2026-12-14T00:00:00Z", ruleSetVersion: 1, isCurrent: false, variablePlanHash: null };
 }
 
 /**
@@ -1414,5 +1427,102 @@ describe("useApplyAssumptions — 실제 API 요청부로 서버와 주고받는
 
     expect(flow.hook.result.current.apply.state).toEqual({ stage: "forbidden" });
     expect(server.sent.map((request) => request.method)).not.toContain("POST");
+  });
+});
+
+describe("useApplyAssumptions — 반영됐지만 계산되지 않은 가정 (AOS-9979)", () => {
+  const current = (variablePlanHash: string | null): SimulationSavedStateSummary => ({ ...summary("saved-1"), isCurrent: true, variablePlanHash });
+
+  function renderApply(assumptionsPlan: { variablePlanHash?: string | null }, savedStates: SimulationSavedStateSummary[]) {
+    const picker = { savedStates, status: "success" as const, refetch: vi.fn() };
+    const assumptions = { variables: [], candidates: [], refetch: vi.fn(), ...assumptionsPlan };
+    return renderHook(() => useApplyAssumptions(RULE_SET, { tenantId: "7", scenarioId: "s1", picker, assumptions }));
+  }
+
+  it("진행 상태가 없고 현재 저장본이 다른 계획으로 계산됐으면 idle 에 uncomputed 를 싣는다", () => {
+    const hook = renderApply({ variablePlanHash: "h2" }, [current("h1")]);
+
+    expect(hook.result.current.state).toEqual({ stage: "idle", uncomputed: true });
+    expect(hook.result.current.error).toBeNull();
+  });
+
+  it("현재 저장본이 지금 계획으로 계산됐으면 표시 없는 idle 이다", () => {
+    const hook = renderApply({ variablePlanHash: "h1" }, [current("h1")]);
+
+    expect(hook.result.current.state).toEqual({ stage: "idle" });
+  });
+
+  it("가정에 계획 hash 가 없으면(구버전 서버 · hook 반환을 넘기지 않은 앱) 표시 없는 idle 이다", () => {
+    const hook = renderApply({}, [current("h1")]);
+
+    expect(hook.result.current.state).toEqual({ stage: "idle" });
+  });
+});
+
+describe("useApplyAssumptions — 다른 곳에서 계산이 끝나 현재 저장본이 바뀌면 가정을 다시 읽는다 (AOS-9979)", () => {
+  const saved = (id: string, isCurrent: boolean, scenarioId = "s1"): SimulationSavedStateSummary => ({ ...summary(id), scenarioId, isCurrent, variablePlanHash: `plan-${id}` });
+
+  interface ListProps {
+    savedStates: SimulationSavedStateSummary[];
+    scenarioId: string;
+    status?: SimulationResultStatus;
+    planHash?: string | null;
+  }
+
+  function renderWithList(initial: SimulationSavedStateSummary[], { status = "success", planHash = null }: Partial<ListProps> = {}) {
+    const refetch = vi.fn();
+    const hook = renderHook<ReturnType<typeof useApplyAssumptions>, ListProps>(
+      ({ savedStates, scenarioId, status = "success", planHash = null }) =>
+        useApplyAssumptions(RULE_SET, {
+          tenantId: "7",
+          scenarioId,
+          picker: { savedStates, status, refetch: vi.fn() },
+          assumptions: { variables: [], candidates: [], refetch, variablePlanHash: planHash },
+        }),
+      { initialProps: { savedStates: initial, scenarioId: "s1", status, planHash } },
+    );
+    return { hook, refetch };
+  }
+
+  it("처음 받은 목록으로는 다시 읽지 않고, 현재 저장본이 바뀌면 한 번 다시 읽는다", () => {
+    const { hook, refetch } = renderWithList([], { status: "running" });
+    hook.rerender({ savedStates: [saved("S1", true)], scenarioId: "s1" });
+    expect(refetch).not.toHaveBeenCalled();
+
+    hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1" });
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    // 같은 현재 저장본으로 목록만 다시 받으면 읽지 않는다
+    hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1" });
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("현재 저장본이 목록에 없다가 생겨도 다시 읽는다 — 저장본이 없던 시나리오에서 다른 곳의 계산이 끝남", () => {
+    const { hook, refetch } = renderWithList([saved("S-old", false)]);
+    expect(refetch).not.toHaveBeenCalled();
+
+    hook.rerender({ savedStates: [saved("S-new", true), saved("S-old", false)], scenarioId: "s1" });
+
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("다시 읽은 가정의 계획이 새 현재 저장본과 같아지면 계산되지 않은 가정이 없다", () => {
+    const { hook, refetch } = renderWithList([saved("S1", true)], { planHash: "plan-S1" });
+    expect(hook.result.current.state).toEqual({ stage: "idle" });
+
+    hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1", planHash: "plan-S1" });
+    expect(refetch).toHaveBeenCalledTimes(1);
+    hook.rerender({ savedStates: [saved("S2", true), saved("S1", false)], scenarioId: "s1", planHash: "plan-S2" });
+
+    expect(hook.result.current.state).toEqual({ stage: "idle" });
+  });
+
+  it("다른 시나리오의 현재 저장본이 바뀌거나 시나리오를 바꾼 것은 다시 읽을 까닭이 아니다", () => {
+    const { hook, refetch } = renderWithList([saved("S1", true), saved("T1", true, "s2")]);
+
+    hook.rerender({ savedStates: [saved("S1", true), saved("T2", true, "s2")], scenarioId: "s1" });
+    hook.rerender({ savedStates: [saved("S1", true), saved("T2", true, "s2")], scenarioId: "s2" });
+
+    expect(refetch).not.toHaveBeenCalled();
   });
 });
