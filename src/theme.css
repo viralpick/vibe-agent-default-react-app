@@ -8,3 +8,6 @@
 @import "tw-animate-css";
 @import "@enhans/synapse/styles.css";
 @source "../node_modules/@enhans/synapse/dist/index.js";
+/* src/vendor 는 외부 npm 패키지를 미리 묶어 둔 번들 자리다 (APP-109). 몇 MB 짜리 minified 코드라
+   Tailwind 자동 스캔에서 뺀다 — 스캔이 느려지고, 번들 속 문자열이 쓰지 않는 클래스로 CSS 에 들어간다. */
+@source not "./vendor";

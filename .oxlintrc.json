@@ -106,6 +106,8 @@
     "trace_reports",
     ".cos",
     "src/test",
+    // 외부 npm 패키지를 미리 묶어 둔 번들 자리 (APP-109). 번들 src/vendor/<name>.js 를 두면 타입도
+    // src/vendor/<name>.d.ts 로 같이 둔다 — 없으면 앱 코드의 import 가 TS7016 으로 막힌다.
     "src/vendor"
   ]
 }

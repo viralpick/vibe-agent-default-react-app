@@ -20,13 +20,18 @@ import type { Node } from "./aos-ast";
 export const SOURCE_EXT = /\.[jt]sx?$/;
 // import 해석 시 붙여 보는 확장자 (Vite 기본 resolve.extensions 중 소스만)
 const RESOLVE_EXT = [".tsx", ".ts", ".jsx", ".js"];
+// 외부 npm 패키지를 미리 묶어 둔 자리 (APP-109). 앱 코드가 아니라 패키지라서 인덱스에 넣지 않는다 —
+// 몇 MB 짜리 minified 번들을 build · dev 시작마다 Babel 로 파싱하면 수 초가 더 든다.
+// 이 아래를 가리키는 import 는 패키지 import 처럼 "external" 로 본다.
+const VENDOR_DIR = "src/vendor/";
 
-/** 인덱스 대상인가 — `src/` 아래 소스 중 테스트·선언 파일 제외 */
+/** 인덱스 대상인가 — `src/` 아래 소스 중 테스트·선언 파일 · 외부 패키지 번들(src/vendor) 제외 */
 export function isIndexable(file: string): boolean {
   return (
     file.startsWith("src/") &&
     SOURCE_EXT.test(file) &&
     !file.startsWith("src/test/") &&
+    !file.startsWith(VENDOR_DIR) &&
     !file.includes("/node_modules/") &&
     !/\.(test|spec)\.[jt]sx?$/.test(file) &&
     !file.endsWith(".d.ts")
@@ -280,12 +285,8 @@ export class AosProject {
    * 패키지 import 나 인덱스에 없는 파일이면 null.
    */
   resolve(from: string, specifier: string): string | null {
-    const clean = specifier.split("?", 1)[0];
-    let base: string;
-    if (clean.startsWith("@/")) base = `src/${clean.slice(2)}`;
-    else if (clean.startsWith("./") || clean.startsWith("../")) base = path.posix.join(path.posix.dirname(from), clean);
-    else return null;
-    base = path.posix.normalize(base);
+    const base = projectPath(from, specifier);
+    if (base === null) return null;
     const candidates = [base, ...RESOLVE_EXT.map((ext) => base + ext), ...RESOLVE_EXT.map((ext) => `${base}/index${ext}`)];
     // TS ESM 관례 — `./x.js` 로 써도 x.ts 를 가리킨다
     if (/\.jsx?$/.test(base)) {
@@ -315,7 +316,7 @@ export class AosProject {
       ...[...info.imports.values()].map((b) => b.source),
       ...info.runtimeSources,
     ]);
-    return [...sources].filter((s) => isLocalSpecifier(s) && isSourceLike(s) && this.resolve(file, s) === null).sort();
+    return [...sources].filter((s) => isAppSpecifier(file, s) && isSourceLike(s) && this.resolve(file, s) === null).sort();
   }
 
   /** 파일 안의 지역 이름이 가리키는 선언을 import 를 따라 찾는다 */
@@ -326,7 +327,7 @@ export class AosProject {
     if (binding.imported === "*") return "external";
     const target = this.resolve(file, binding.source);
     // 프로젝트 경로인데 풀리지 않으면 패키지가 아니라 빠진 파일이다
-    if (!target) return isLocalSpecifier(binding.source) ? "missing" : "external";
+    if (!target) return isAppSpecifier(file, binding.source) ? "missing" : "external";
     return this.resolveExport(target, binding.imported, depth + 1);
   }
 
@@ -342,7 +343,7 @@ export class AosProject {
         return info.imports.has(entry.local) ? this.resolveName(file, entry.local, depth + 1) : { file, local: entry.local };
       }
       const target = this.resolve(file, entry.source);
-      if (!target) return isLocalSpecifier(entry.source) ? "missing" : "external";
+      if (!target) return isAppSpecifier(file, entry.source) ? "missing" : "external";
       return this.resolveExport(target, entry.imported, depth + 1);
     }
     if (exported !== "default") {
@@ -357,9 +358,20 @@ export class AosProject {
   }
 }
 
-/** `@/` · 상대 경로 — 프로젝트 파일을 가리키는 지정자 (그 밖은 패키지) */
-function isLocalSpecifier(specifier: string): boolean {
-  return specifier.startsWith("@/") || specifier.startsWith("./") || specifier.startsWith("../");
+/** `@/` · 상대 경로 지정자가 가리키는 프로젝트 경로 (확장자 보정 전). 패키지 import 면 null */
+function projectPath(from: string, specifier: string): string | null {
+  const clean = specifier.split("?", 1)[0];
+  let base: string;
+  if (clean.startsWith("@/")) base = `src/${clean.slice(2)}`;
+  else if (clean.startsWith("./") || clean.startsWith("../")) base = path.posix.join(path.posix.dirname(from), clean);
+  else return null;
+  return path.posix.normalize(base);
+}
+
+/** 앱 코드 파일을 가리키는 지정자인가 — 패키지 · src/vendor 번들은 아니다 (못 풀려도 빠진 파일이 아니다) */
+function isAppSpecifier(from: string, specifier: string): boolean {
+  const base = projectPath(from, specifier);
+  return base !== null && !`${base}/`.startsWith(VENDOR_DIR);
 }
 
 // 확장자가 소스가 아닌 import(`./theme.css`, `./logo.svg`)는 인덱스 대상이 아니므로 미해석으로 치지 않는다
