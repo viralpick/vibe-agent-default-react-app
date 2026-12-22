@@ -1,7 +1,10 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { describe, expect, it } from "vitest";
 import { analyzeProjectDataflow } from "./aos-dataflow";
 import { analyzeProject, aosKey, fileSignatures, staleFiles } from "./aos-locator";
-import { AosProject, findCycles } from "./aos-project";
+import { AosProject, findCycles, isIndexable } from "./aos-project";
 
 // 멀티모듈 앱 (AOS-4902) — GUIDE 의 파일 분할 규약 그대로:
 //   src/App.tsx · src/modules/constants.ts · src/modules/<Name>.tsx · src/modules/types.ts
@@ -110,6 +113,43 @@ describe("AosProject — 모듈 해석", () => {
     expect(project.resolveName("src/App.tsx", "Grid")).toEqual({ file: "src/modules/layout.tsx", local: "Inner" });
     expect(project.resolveName("src/App.tsx", "BarChart")).toBe("external");
     expect(project.resolveName("src/App.tsx", "Nope")).toBe("unbound");
+  });
+});
+
+describe("외부 패키지 번들 자리(src/vendor) — 앱 코드가 아니다 (APP-109)", () => {
+  it("src/vendor 아래 파일은 인덱스 대상이 아니다", () => {
+    expect(isIndexable("src/vendor/xlsx.js")).toBe(false);
+    expect(isIndexable("src/vendor/@scope/pkg.js")).toBe(false);
+    expect(isIndexable("src/vendor/xlsx.d.ts")).toBe(false);
+    expect(isIndexable("src/vendorish/x.ts")).toBe(true);
+    expect(isIndexable("src/modules/vendor/x.ts")).toBe(true);
+  });
+
+  it("디스크에서 읽을 때 번들을 파싱하지 않는다", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "aos-vendor-"));
+    try {
+      fs.mkdirSync(path.join(root, "src/vendor"), { recursive: true });
+      fs.writeFileSync(path.join(root, "src/App.tsx"), `import * as XLSX from "./vendor/xlsx.js";\nexport default XLSX;`);
+      fs.writeFileSync(path.join(root, "src/vendor/xlsx.js"), "export const read = () => 1;");
+      const project = AosProject.fromDisk(root);
+      expect(project.files()).toEqual(["src/App.tsx"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("번들을 가리키는 import 는 패키지 import 처럼 external 이고, 빠진 파일(unresolved)로 치지 않는다", () => {
+    const project = dashboard({
+      "src/modules/sheet.ts": `import { read } from "@/vendor/xlsx.js";\nimport Chart from "../vendor/@scope/chart.js";\nimport { gone } from "@/modules/gone";\nexport const sheet = () => [read, Chart, gone];`,
+    });
+    expect(project.resolveName("src/modules/sheet.ts", "read")).toBe("external");
+    expect(project.resolveName("src/modules/sheet.ts", "Chart")).toBe("external");
+    expect(project.resolveName("src/modules/sheet.ts", "gone")).toBe("missing");
+
+    const { manifest } = analyzeProject(project, { injectLoc: false });
+    const mod = manifest.modules.find((m) => m.file === "src/modules/sheet.ts")!;
+    expect(mod.imports).toEqual([]);
+    expect(mod.unresolved).toEqual(["@/modules/gone"]);
   });
 });
 
