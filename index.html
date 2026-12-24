@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- [임시] frame-src 의 sharepoint.com 주소는 특정 테넌트용이다. 테넌트별 허용 목록이
+         생기면 그쪽으로 옮기고 여기서 뺀다. (APP-86, APP-88) -->
     <meta
       http-equiv="Content-Security-Policy"
       content="
@@ -10,7 +12,7 @@
         script-src 'self' http://localhost:8080 https://*.commerceos.ai https://*.enhans.ai https://*.azure.lge.co.kr http://*.azure.lge.co.kr http://dapi.kakao.com https://t1.daumcdn.net http://t1.daumcdn.net https://openapi.map.naver.com;
         style-src 'self' 'unsafe-inline';
         img-src 'self' http://*.daumcdn.net data: blob: https:;
-        frame-src 'self' blob:;
+        frame-src 'self' blob: https://auton1108.sharepoint.com;
         object-src 'self' blob:;
         worker-src 'self' blob:;
         font-src 'self' data:;
